@@ -89,7 +89,7 @@ names; real values live in Vercel settings.
   sit next to the code as `*.test.js` / `*.test.jsx`.
 - `src/admin/` — Puzzle Studio, the admin editor.
 - `src/account/` — guest sessions, shared Sting Ray sign-in, Supabase client.
-- `src/game/config.js` — game configuration. `src/dev/` — offline preview backend and demo art.
+- `src/game/config.js` — runtime configuration read from environment variables. `src/dev/` — offline preview backend and demo art.
 - `api/` — Vercel functions for share links (`/s/:code`) and puzzle links (`/quiz/:slug`, `/puzzle/:id`).
 - `supabase/migrations/` — the database schema; `supabase/schema.sql` is an old snapshot for reference.
 - `tests/db/` — database tests (`node:test`, local stack only).
