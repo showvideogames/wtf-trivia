@@ -85,18 +85,19 @@ describe("PictureClue", () => {
   });
 
   it("Retry loads the picture afresh and only then opens answering", async () => {
+    vi.useFakeTimers();
     mount();
     await settle("error");
     nextLoad = "error";
     await act(async () => { retryButton().click(); });
     expect(host.querySelector("figure.gp-pic").className).toContain("is-pending");
     expect(ready.at(-1)).toBe(false);
-    await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(host.querySelector("figure.gp-pic").className).toContain("is-error"); // failed again: still waiting
     expect(ready.at(-1)).toBe(false);
     nextLoad = "loaded";
     await act(async () => { retryButton().click(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(host.querySelector("img.gp-pic-img")).not.toBeNull();
     expect(retryButton()).toBeUndefined();
     expect(ready.at(-1)).toBe(true);
