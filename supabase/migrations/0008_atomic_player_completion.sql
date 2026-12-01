@@ -16,9 +16,9 @@ begin
   end if;
   -- Serialize all cooperating completion/reconciliation requests for one
   -- owner, including different puzzles. Never accept an owner from the caller.
-  -- NO KEY UPDATE still conflicts with itself and with the FOR UPDATE that
-  -- import/deletion take, but not with the FOR KEY SHARE that foreign-key
-  -- checks take. So a concurrent insert of this player's child rows (starting
+  -- NO KEY UPDATE still conflicts with itself (completion, import's recipient
+  -- lock) and with FOR UPDATE (deletion, import's guest lock), but not with
+  -- the FOR KEY SHARE that foreign-key checks take. So a concurrent insert of this player's child rows (starting
   -- another game, an old client's first player_stats upsert) never waits on
   -- this lock while holding a row the stats recompute below must wait for:
   -- that wait cycle is a deadlock that aborts the finish.
@@ -153,7 +153,20 @@ begin
     return;
   end if;
   _guest := _h.guest_player_id;
-  perform 1 from public.players where id in (_uid, _guest) order by id for update;
+  -- Same UUID order as before, different strengths. The guest row is deleted
+  -- below, so it needs FOR UPDATE. The recipient keeps its key, so it takes
+  -- FOR NO KEY UPDATE, as completion does: that still serializes with
+  -- completion, another import and deletion, but not with the FOR KEY SHARE an
+  -- old client's first player_stats insert for the recipient takes. FOR UPDATE
+  -- here would make that insert wait while holding the row the recompute below
+  -- must wait for: a deadlock that aborts the import or the save.
+  if _uid < _guest then
+    perform 1 from public.players where id = _uid for no key update;
+    perform 1 from public.players where id = _guest for update;
+  else
+    perform 1 from public.players where id = _guest for update;
+    perform 1 from public.players where id = _uid for no key update;
+  end if;
   -- The account may have been deleted while waiting for the locks.
   if not exists (select 1 from public.players where id = _uid)
      or public.wtf_uid() is distinct from _uid then

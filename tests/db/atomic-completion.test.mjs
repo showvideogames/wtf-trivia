@@ -410,3 +410,69 @@ test('negative control: a FOR UPDATE player lock deadlocks the completion under 
   }
   assert.equal(sql(`select pg_get_functiondef('${signature}'::regprocedure)`), saved);
 });
+
+// The same rollout hazard during a guest import: the recipient account's old
+// browser makes its FIRST player_stats upsert while the import holds both
+// players. A gate holds the import on its per-guest handoff lock (taken after
+// the player locks), then releases it so the import recomputes the
+// recipient's stats.
+async function firstStatsUpsertDuringImport({ upsertMustWait }) {
+  const { session, blocked } = await import('./transaction-session.mjs');
+  const guest = await makeGuest();
+  await start(guest, puzzles[0]);
+  await finish(guest, puzzles[0]);
+  const account = await makeAccount('import-first-stats');
+  assert.equal(sql(`select count(*) from public.player_stats where player_id='${account.id}'`), '0', 'recipient has no stats row yet');
+  const offer = await rpc(guest.client, 'offer_guest_history');
+  assert.equal(offer.outcome, 'ok');
+  const tag = account.id.replaceAll('-', '').slice(0, 12);
+  const gate = await session(`import_gate_${tag}`);
+  const importer = await session(`import_run_${tag}`);
+  const legacy = await session(`import_legacy_${tag}`);
+  const settle = promise => promise.then(() => null, error => error);
+  let importing = null, upserting = null;
+  try {
+    await gate.query(`begin; select pg_advisory_xact_lock(hashtextextended('wtf_handoff:' || '${guest.id}', 0));`);
+    importing = settle(importer.query(`begin; select set_config('request.jwt.claim.sub','${account.id}',true);
+      select * from public.import_guest_history('${offer.code}'); commit;`));
+    await blocked(`import_run_${tag}`);
+    upserting = settle(legacy.query(`begin; insert into public.player_stats (player_id, total_played, total_correct, total_questions)
+      values ('${account.id}', 99, 99, 99) on conflict (player_id) do update set total_played = excluded.total_played; commit;`));
+    let upsertError = null;
+    if (upsertMustWait) await blocked(`import_legacy_${tag}`);
+    else upsertError = await upserting; // must commit while the import still holds both players
+    await gate.query('commit;');
+    const importError = await importing;
+    return { guest, account, importError, upsertError: upsertError ?? await upserting };
+  } finally {
+    await gate.close(); await importer.close(); await legacy.close();
+    await Promise.all([importing, upserting]);
+  }
+}
+
+test("a recipient's first stats upsert during a guest import neither waits on it nor deadlocks it", async () => {
+  const { guest, account, importError, upsertError } = await firstStatsUpsertDuringImport({ upsertMustWait: false });
+  assert.ifError(upsertError);
+  assert.ifError(importError);
+  assert.equal(sql(`select count(*) from public.game_records where player_id='${account.id}' and completed`), '1', 'the guest finish moved');
+  assert.equal(sql(`select count(*) from public.players where id='${guest.id}'`), '0', 'the guest is gone');
+  const final = stats(account);
+  assert.equal(final.total_played, 1, 'import recomputes over the stale cached row');
+  assert.equal(final.total_correct, 2);
+});
+
+test('negative control: FOR UPDATE on the import recipient deadlocks under the same barrier', async () => {
+  const signature = 'public.import_guest_history(text)';
+  const saved = sql(`select pg_get_functiondef('${signature}'::regprocedure)`);
+  const forUpdate = saved.replaceAll('for no key update', 'for update');
+  assert.notEqual(forUpdate, saved);
+  try {
+    sql(forUpdate);
+    const { importError, upsertError } = await firstStatsUpsertDuringImport({ upsertMustWait: true });
+    assert.ok([importError, upsertError].some(error => /deadlock detected/.test(error?.message ?? '')),
+      `expected a deadlock, got: ${importError?.message} / ${upsertError?.message}`);
+  } finally {
+    sql(saved);
+  }
+  assert.equal(sql(`select pg_get_functiondef('${signature}'::regprocedure)`), saved);
+});
