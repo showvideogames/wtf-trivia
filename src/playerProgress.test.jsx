@@ -115,18 +115,21 @@ afterEach(() => {
 
 describe("today's quiz, reloaded mid-game and after finishing", () => {
   it("resumes at the next question with the score so far, counts every answer once, and stays finished", async () => {
-    // Saved progress from before the reload: Q1 right, Q2 wrong, Q3 right.
+    // Play Q1 right, Q2 wrong and Q3 right through the ordinary game controls.
     const before = [QUESTIONS[0].correctCategory, wrong(QUESTIONS[1]), QUESTIONS[2].correctCategory];
-    localStorage.setItem(RECORD_KEY, JSON.stringify({
-      "t-oct8": {
-        puzzleId: "t-oct8", date: "2026-10-08", themeTitle: "Oct 8 Puzzle",
-        answers: before.map((side, i) => ({ questionIndex: i, chosenCategory: side, correct: side === QUESTIONS[i].correctCategory })),
-        score: 2, totalQuestions: N, currentIndex: 3, completed: false,
-        startedAt: "2026-10-08T15:00:00Z", completedAt: null,
-      },
-    }));
     await mountApp();
+    click(button("PLAY TODAY’S PUZZLE"));
+    await flush(200);
+    expect(prompt()).toBe(QUESTIONS[0].itemText);
+    for (const side of before) await answer(side);
+    expect(prompt()).toBe(QUESTIONS[3].itemText);
+
+    await reloadPage();
     expect(text()).toContain(`3 of ${N} answered`);
+    expect(records()["t-oct8"]).toMatchObject({
+      answers: before.map((side, i) => ({ questionIndex: i, chosenCategory: side, correct: side === QUESTIONS[i].correctCategory })),
+      score: 2, totalQuestions: N, currentIndex: 3, completed: false,
+    });
     click(button("KEEP GOING!"));
     await flush(200);
     expect(prompt()).toBe(QUESTIONS[3].itemText); // not back at the first question
