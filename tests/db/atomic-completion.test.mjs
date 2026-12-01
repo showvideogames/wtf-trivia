@@ -341,3 +341,72 @@ test('revoking consent while import waits invalidates the code without moving gu
     if (pending) await pending;
   }
 });
+
+test('both new RPCs are SECURITY DEFINER with an empty search_path', () => {
+  for (const fn of ['complete_my_game(text,jsonb,integer)', 'my_reconciled_player_stats()']) {
+    assert.equal(sql(`select prosecdef from pg_proc where oid='public.${fn}'::regprocedure`), 't', fn);
+    assert.equal(sql(`select array_to_string(proconfig, ',') from pg_proc where oid='public.${fn}'::regprocedure`), 'search_path=""', fn);
+  }
+});
+
+// During rollout an old browser of the same player can upsert player_stats
+// directly. Its FIRST upsert inserts the row, then its foreign-key check takes
+// FOR KEY SHARE on the player. Hold a completion after it owns the player and
+// record (the community rebuild lock is taken by a gate), send that upsert,
+// then let the completion recompute stats.
+async function firstStatsUpsertDuringCompletion(owner, { upsertMustWait }) {
+  const { session, blocked } = await import('./transaction-session.mjs');
+  const tag = owner.id.replaceAll('-', '').slice(0, 12);
+  const gate = await session(`stats_gate_${tag}`);
+  const completion = await session(`stats_finish_${tag}`);
+  const legacy = await session(`stats_legacy_${tag}`);
+  const settle = promise => promise.then(() => null, error => error);
+  let finishing = null, upserting = null;
+  try {
+    await gate.query(`begin; select pg_advisory_xact_lock(hashtext('puzzle_stats:' || '${puzzles[0]}'));`);
+    finishing = settle(completion.query(`begin; select set_config('request.jwt.claim.sub','${owner.id}',true);
+      select public.complete_my_game('${puzzles[0]}','${JSON.stringify(answers)}'::jsonb,2); commit;`));
+    await blocked(`stats_finish_${tag}`);
+    upserting = settle(legacy.query(`begin; insert into public.player_stats (player_id, total_played, total_correct, total_questions)
+      values ('${owner.id}', 99, 99, 99) on conflict (player_id) do update set total_played = excluded.total_played; commit;`));
+    let upsertError = null;
+    if (upsertMustWait) await blocked(`stats_legacy_${tag}`);
+    else upsertError = await upserting; // must commit while the completion still holds the player
+    await gate.query('commit;');
+    const finishError = await finishing;
+    return { finishError, upsertError: upsertError ?? await upserting };
+  } finally {
+    await gate.close(); await completion.close(); await legacy.close();
+    await Promise.all([finishing, upserting]);
+  }
+}
+
+test('an old client first stats upsert during a completion neither waits on it nor deadlocks it', async () => {
+  const owner = await makeGuest();
+  await start(owner, puzzles[0]);
+  const { finishError, upsertError } = await firstStatsUpsertDuringCompletion(owner, { upsertMustWait: false });
+  assert.ifError(upsertError);
+  assert.ifError(finishError);
+  const final = stats(owner);
+  assert.equal(final.total_played, 1, 'completion recomputes over the stale cached row');
+  assert.equal(final.total_correct, 2);
+  assert.equal(sql(`select completed from public.game_records where player_id='${owner.id}'`), 't');
+});
+
+test('negative control: a FOR UPDATE player lock deadlocks the completion under the same barrier', async () => {
+  const signature = 'public.complete_my_game(text,jsonb,integer)';
+  const saved = sql(`select pg_get_functiondef('${signature}'::regprocedure)`);
+  const forUpdate = saved.replace('for no key update', 'for update');
+  assert.notEqual(forUpdate, saved);
+  const owner = await makeGuest();
+  await start(owner, puzzles[0]);
+  try {
+    sql(forUpdate);
+    const { finishError, upsertError } = await firstStatsUpsertDuringCompletion(owner, { upsertMustWait: true });
+    assert.ok([finishError, upsertError].some(error => /deadlock detected/.test(error?.message ?? '')),
+      `expected a deadlock, got: ${finishError?.message} / ${upsertError?.message}`);
+  } finally {
+    sql(saved);
+  }
+  assert.equal(sql(`select pg_get_functiondef('${signature}'::regprocedure)`), saved);
+});

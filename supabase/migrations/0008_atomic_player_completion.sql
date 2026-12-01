@@ -1,8 +1,11 @@
 -- Backend preparation only. Adds RPCs and coordinates existing handoff/import/
 -- deletion locks. Existing clients and table grants are unchanged. See docs/atomic-completion-rollout.md before any hosted rollout.
+-- Both RPCs are SECURITY DEFINER with an empty search_path (as in 0004-0006):
+-- every object they touch is schema-qualified, built-ins resolve from
+-- pg_catalog, and nothing created in public can shadow them.
 create function public.complete_my_game(_puzzle_id text, _answers jsonb, _score integer)
 returns jsonb
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   _uid uuid := auth.uid();
   _record public.game_records%rowtype;
@@ -13,7 +16,13 @@ begin
   end if;
   -- Serialize all cooperating completion/reconciliation requests for one
   -- owner, including different puzzles. Never accept an owner from the caller.
-  perform 1 from public.players where id = _uid for update;
+  -- NO KEY UPDATE still conflicts with itself and with the FOR UPDATE that
+  -- import/deletion take, but not with the FOR KEY SHARE that foreign-key
+  -- checks take. So a concurrent insert of this player's child rows (starting
+  -- another game, an old client's first player_stats upsert) never waits on
+  -- this lock while holding a row the stats recompute below must wait for:
+  -- that wait cycle is a deadlock that aborts the finish.
+  perform 1 from public.players where id = _uid for no key update;
   if not found then
     raise exception 'Player not found' using errcode = 'P0002';
   end if;
@@ -48,7 +57,7 @@ $$;
 
 create function public.my_reconciled_player_stats()
 returns jsonb
-language plpgsql security definer set search_path = pg_catalog, public as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   _uid uuid := auth.uid();
   _stats jsonb;
@@ -56,7 +65,8 @@ begin
   if _uid is null then
     raise exception 'Authentication required' using errcode = '42501';
   end if;
-  perform 1 from public.players where id = _uid for update;
+  -- Same lock mode as complete_my_game, for the same reason.
+  perform 1 from public.players where id = _uid for no key update;
   if not found then
     raise exception 'Player not found' using errcode = 'P0002';
   end if;
