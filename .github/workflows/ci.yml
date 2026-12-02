@@ -1,0 +1,47 @@
+# Automatic checks for every pull request and every push to main.
+#
+# Runs the three things that need no database and no secrets: a clean
+# install, the unit tests and the production build. The database tests
+# (npm run test:db) need a local Supabase stack and are deliberately not
+# part of this workflow. Nothing here deploys or writes anywhere.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only: the job can fetch the code and nothing else.
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Install, unit tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Build
+        run: npm run build
