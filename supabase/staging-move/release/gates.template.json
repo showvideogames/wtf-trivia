@@ -1,0 +1,21 @@
+{
+  "format": "wtf-release-gates/1",
+  "approved_by": "<Deb (owner) — name as signed>",
+  "approved_at": "<ISO-8601 time of the sign-off>",
+  "candidate_commit": "<git rev-parse HEAD of the approved candidate>",
+  "release_manifest_sha256": "<sha256 of supabase/staging-move/release/MANIFEST.json>",
+  "baseline_deployment": { "id": 8219962693, "sha": "5f6fa1ce82ce43cca0f09c474e9a8f16f9f5be2b" },
+  "approvals": {
+    "studio_freeze": false,
+    "shared_database_and_auth_move": false,
+    "device_guests_no_anonymous_signins": false,
+    "players_start_fresh": false,
+    "rebase_image_addresses": false,
+    "public_reads_published_only": false,
+    "delete_account_held": false,
+    "rainbow_owner_reviewed": false,
+    "preview_retired": false,
+    "redirect_allow_list": false,
+    "vercel_production_env": false
+  }
+}

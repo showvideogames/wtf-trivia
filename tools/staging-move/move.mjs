@@ -76,7 +76,7 @@ function writeNewOrSame(file, data) {
   return true;
 }
 
-function loadRun(dir) {
+export function loadRun(dir) {
   const abs = path.resolve(dir);
   const manifest = readJson(path.join(abs, "manifest.json"));
   if (manifest.format !== MANIFEST_FORMAT) refuse(`manifest.json is not a ${MANIFEST_FORMAT} manifest`);
@@ -412,19 +412,16 @@ function slotCountsSql(cols, prefix) {
 
 // ---------------------------------------------------------------- DESTINATION: rebase (mandatory before cutover)
 
-export function rebase({ dest, dir, apply }) {
-  const run = loadRun(dir);
-  checkDestination(dest, run.manifest);
-  const from = run.manifest.source.storage_origin;
-  const to = dest.storageOrigin;
-  if (!from) refuse("the export recorded no source storage origin");
+/** The rebase as one psql script (image fields only, undo proven before commit). Exported for the release package. */
+export function rebaseScript({ manifest, from, to, commit }) {
+  const apply = commit;
+  if (!from || !to) refuse("rebaseScript needs both storage origins");
   const A = publicPrefix(from), B = publicPrefix(to);
-  const cols = run.manifest.columns.exported;
+  const cols = manifest.columns.exported;
   if (!cols.includes("questions")) refuse("questions column missing from the export");
-  const expected = JSON.stringify(run.manifest.fingerprint.rows.map((r) => ({ id: r.id, row_md5: r.row_md5 })));
+  const expected = JSON.stringify(manifest.fingerprint.rows.map((r) => ({ id: r.id, row_md5: r.row_md5 })));
   const setList = [...IMAGE_COLUMNS.filter((c) => cols.includes(c)).map((c) => `${c} = ${swapText(c, A, B).replace(/\bg\./g, "")}`), `questions = ${swapQuestionsSql("questions", A, B)}`].join(", ");
-  const before = isolationSnapshot(dest);
-  const out = dest.write(`
+  return `
 \\set ON_ERROR_STOP 1
 begin;
 set local timezone = 'UTC';
@@ -458,7 +455,17 @@ select jsonb_build_object(
   'content_fingerprint_now', (select coalesce(md5(string_agg(md5(${canonicalRowSql(cols)}::text), '|' order by g.id)), 'empty') from ${DEST_SCHEMA}.games g)
 )::text;
 ${apply ? "commit;" : "rollback;"}
-`);
+`;
+}
+
+export function rebase({ dest, dir, apply }) {
+  const run = loadRun(dir);
+  checkDestination(dest, run.manifest);
+  const from = run.manifest.source.storage_origin;
+  const to = dest.storageOrigin;
+  if (!from) refuse("the export recorded no source storage origin");
+  const before = isolationSnapshot(dest);
+  const out = dest.write(rebaseScript({ manifest: run.manifest, from, to, commit: apply }));
   const result = lastJson(out);
   const moved = diffSnapshots(before, isolationSnapshot(dest));
   if (moved.length) throw new Error(`STOP: the rebase changed other games' data: ${moved.join(", ")}`);

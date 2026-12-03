@@ -21,7 +21,8 @@
     "test:staging-move": "node --test --test-concurrency=1 tests/staging-move/unit.test.mjs tests/staging-move/rehearsal.test.mjs",
     "test:staging-move:unit": "node --test tests/staging-move/unit.test.mjs",
     "test:staging-move:preview": "node --test --test-concurrency=1 tests/staging-move/preview.test.mjs",
-    "test:staging-move:signin": "node --test --test-concurrency=1 tests/staging-move/signin.test.mjs"
+    "test:staging-move:signin": "node --test --test-concurrency=1 tests/staging-move/signin.test.mjs",
+    "test:staging-move:release": "node --test --test-concurrency=1 tests/staging-move/release.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.103.3",

@@ -1,0 +1,21 @@
+{
+  "format": "wtf-staging-move-browser/1",
+  "note": "Filled in BY A PERSON after the manual fresh-browser check on the Vercel PREVIEW of the candidate (RUNBOOK step 8). Automation never opens the live or hosted site.",
+  "at": "<ISO-8601>",
+  "checked_by": "<name>",
+  "destination_origin": "https://<shared-ref>.supabase.co",
+  "blocked_origin": "https://<old-ref>.supabase.co",
+  "fresh_context": true,
+  "old_origin_requests": 0,
+  "slots_missing": [],
+  "failed_images": [],
+  "drafts_untouched": true,
+  "journey_failures": [],
+  "anonymous_signin_requests": 0,
+  "checked": [
+    "Home poster", "Archive cards (wide art / category images)", "an archived puzzle's page poster",
+    "today's puzzle to the score: category images and every reveal", "finished Home: wide art and Tomorrow silhouette",
+    "a picture quiz prompt", "refresh mid-game resumes (device guest)", "Stats: All stored on this device.",
+    "Sign in (WorkOS) → Add my progress → same score", "Studio (owner's admin account) lists every quiz"
+  ]
+}

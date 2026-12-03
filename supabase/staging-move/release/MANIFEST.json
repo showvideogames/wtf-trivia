@@ -1,0 +1,27 @@
+{
+  "format": "wtf-release-package/1",
+  "version": "wtf-release-r0001",
+  "schema": "wtf",
+  "policies": [
+    "wtf_release_games_read_published",
+    "wtf_release_puzzle_stats_read",
+    "wtf_release_favorite_counts_read",
+    "wtf_release_games_admin_read",
+    "wtf_release_games_admin_insert",
+    "wtf_release_games_admin_update",
+    "wtf_release_games_admin_delete"
+  ],
+  "non_app_schemas_checked_by_preview": 21,
+  "files": [
+    {
+      "path": "R0001_wtf_release_schema.down.sql",
+      "size": 4965,
+      "sha256": "b345ca81d62c2b0bbe3a76a27936eb30f1acfccac1acb4dcd5f9e898502a15a9"
+    },
+    {
+      "path": "R0001_wtf_release_schema.sql",
+      "size": 48269,
+      "sha256": "d0db97e3c717ba2324dabfc38f639e23d1e9a24cd936316a99b4f8060976cec4"
+    }
+  ]
+}

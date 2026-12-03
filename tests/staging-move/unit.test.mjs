@@ -211,3 +211,23 @@ test("sign-in layer 0003: isolated-project guard, allow-listed candidate bodies,
   const original = new Set(splitStatements(candidate).map((s) => s.replace(/MAINTAIN,|,MAINTAIN/g, "")));
   for (const st of signinCandidateStatements()) assert.ok(original.has(st), st.slice(0, 80));
 });
+
+test("release package: pinned bytes, wrapped steps are bounded, metadata-checked and receipted, gates refuse what they must", async () => {
+  const rel = await import("../../tools/staging-move/release.mjs");
+  const { releaseSchemaSql, releaseDownSql } = await import("../../tools/staging-move/release-package.mjs");
+  const { importScript } = await import("../../tools/staging-move/move.mjs");
+  const { GAMES_COLUMNS } = await import("../../tools/staging-move/lib.mjs");
+  assert.equal(rel.build({ check: true }).written, 0);
+  const schema = releaseSchemaSql();
+  assert.doesNotMatch(schema, /REFERENCES auth\.|\bstorage\.|games_preview_fixture_id|guest_handoffs|delete\s+from\s+(wtf\.)?(accounts|players|admins)\b/i);
+  assert.match(schema, /raise exception 'wtf-release-r0001: schema wtf already holds objects/);
+  assert.match(schema, /raise exception 'wtf-release-r0001: public\.games exists/);
+  assert.match(releaseDownSql(), /current_setting\('wtf_release\.discard_players', true\) is distinct from 'yes'/);
+  const wrapped = rel.releaseWrap(importScript({ manifest: { columns: { exported: GAMES_COLUMNS }, fingerprint: { rows: [] } }, file: "/tmp/x.jsonl", commit: true }), { label: "L", step: "import", detail: "d" });
+  assert.ok(wrapped.indexOf("set local lock_timeout = '3s'") < wrapped.indexOf("insert into wtf.games"));
+  assert.ok(wrapped.indexOf("insert into wtf.release_receipt") > wrapped.indexOf("insert into wtf.games"));
+  assert.ok(wrapped.indexOf("insert into wtf.release_receipt") < wrapped.lastIndexOf("commit;"));
+  assert.equal(wrapped.split("begin;").length, 2, "still exactly one transaction");
+  assert.deepEqual(Object.keys(rel.REQUIRED_APPROVALS).length, 11);
+  assert.throws(() => rel.validateGates(null), /required/);
+});
