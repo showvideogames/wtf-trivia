@@ -201,3 +201,11 @@ export function referencedStorageOrigins(rows, bucket = ASSET_BUCKET) {
   for (const row of rows) for (const m of JSON.stringify(row).matchAll(re)) origins.add(m[1]);
   return [...origins].sort();
 }
+
+/** True only for Storage's "not found" (a 404, or its 400 that carries statusCode 404 / "not found"); auth or other errors are not "absent". */
+export async function storageAbsent(r) {
+  if (r.status === 404) return true;
+  if (r.status !== 400) return false;
+  const body = await r.clone().json().catch(() => ({}));
+  return String(body.statusCode) === "404" || /not.?found/i.test(String(body.error ?? "") + " " + String(body.message ?? ""));
+}

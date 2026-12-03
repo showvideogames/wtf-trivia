@@ -12,10 +12,19 @@
 
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 
-/** The configured schema, or "public" when unset or not a plain identifier. */
+/**
+ * The configured schema; "public" only when unset or blank.
+ *
+ * Fails CLOSED: a value that is set but not a plain lower-case identifier
+ * (a typo such as "WTF") throws instead of falling back to "public", because
+ * in the shared project "public" holds another game's tables of the same names.
+ * The build refuses such a value too (vite.config.js), so it never deploys.
+ */
 export function dbSchema(value) {
   const v = typeof value === "string" ? value.trim() : "";
-  return IDENT.test(v) ? v : "public";
+  if (!v) return "public";
+  if (!IDENT.test(v)) throw new Error(`SUPABASE_DB_SCHEMA must be a plain lower-case schema name (got ${JSON.stringify(v.slice(0, 40))}); refusing to fall back to "public"`);
+  return v;
 }
 
 /**

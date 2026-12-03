@@ -208,3 +208,30 @@ export function loadTargetFile(file, role, opts = {}) {
   try { spec = JSON.parse(readFileSync(file, "utf8")); } catch { fail(`cannot read target file ${path.basename(String(file))}`); }
   return new PgTarget(spec, role, opts);
 }
+
+/**
+ * A PUBLIC-ONLY target: just the project's URL and its anon (publishable) key,
+ * both public by design. No database connection, no secret file. Used for the
+ * read-only capability checks the operator can run with non-secret metadata.
+ * Not on this machine = the same explicit confirmations as every other target.
+ *   { "role": "public", "label": "...", "project_ref": "...", "storage_origin": "https://<ref>.supabase.co", "anon_key": "..." }
+ */
+export function loadPublicTarget(file, { env = process.env, confirm = null } = {}) {
+  if (!file) fail("a --public <target.json> file is required (there is no default target)");
+  let spec;
+  try { spec = JSON.parse(readFileSync(file, "utf8")); } catch { fail(`cannot read target file ${path.basename(String(file))}`); }
+  if (spec.role !== "public") fail(`target role is ${JSON.stringify(spec.role)}, this command needs a public target`);
+  if (!LABEL.test(String(spec.label ?? ""))) fail("target label must be 3-40 characters of a-z, 0-9 and -");
+  let u;
+  try { u = new URL(spec.storage_origin); } catch { fail("target storage_origin is not a URL"); }
+  if (u.origin !== spec.storage_origin) fail("target storage_origin must be a bare origin");
+  if (typeof spec.anon_key !== "string" || spec.anon_key.length < 20) fail("target needs the project's anon (publishable) key");
+  if (spec.service_key_file || spec.password_file) fail("a public target must not carry secrets");
+  const remote = !isLoopbackHost(u.hostname);
+  if (remote) {
+    if (env.WTF_MOVE_HOSTED_TARGET !== spec.label) fail(`target ${spec.label} is not on this machine: export WTF_MOVE_HOSTED_TARGET=${spec.label} (approved runs only)`);
+    if (confirm !== spec.label) fail(`target ${spec.label} is not on this machine: pass --confirm-target ${spec.label} (approved runs only)`);
+    if (!REF.test(String(spec.project_ref ?? "")) || u.protocol !== "https:" || u.hostname !== `${spec.project_ref}.supabase.co`) fail("a hosted public target must be https://<project_ref>.supabase.co with its 20-letter project_ref");
+  }
+  return { label: spec.label, remote, storageOrigin: spec.storage_origin, anonKey: spec.anon_key };
+}

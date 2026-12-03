@@ -17,17 +17,117 @@
 //     lock/statement timeouts, an in-transaction proof that nothing outside wtf
 //     changed (catalog metadata only), and its receipt row in the same transaction.
 // R0001 down removes everything in wtf and leaves the empty schema (it stays
-// listed in the Data API's exposed schemas); it refuses while player rows exist
-// unless the transaction explicitly sets wtf_release.discard_players = 'yes'.
+// listed in the Data API's exposed schemas). It refuses while anything OUTSIDE
+// wtf depends on a wtf object (so CASCADE can only remove wtf's own objects),
+// while player rows exist unless the transaction sets wtf_release.discard_players
+// = 'yes', and when wtf.games differs from the last release receipt (Studio
+// edits after the switch) unless it sets wtf_release.discard_content = 'yes'.
+//
+// The release proof is WIDER than the preview's: besides schemas, relations,
+// policies and functions it covers constraints, triggers, defaults, columns,
+// indexes, owners, schema and default privileges, function security settings,
+// roles and memberships, role settings, event triggers and publications.
 
 import { createHash } from "node:crypto";
-import { GAMES_DDL, NON_APP_SCHEMAS, closing, header, lit, opening, signinCandidateStatements, SIGNIN_FUNCTIONS, SIGNIN_TABLES } from "./preview-package.mjs";
+import { GAMES_DDL, NON_APP_SCHEMAS, closing as closingWith, header, lit, opening as openingWith, signinCandidateStatements, SIGNIN_FUNCTIONS, SIGNIN_TABLES } from "./preview-package.mjs";
 
 export const RELEASE_DIR = "supabase/staging-move/release";
 export const RELEASE_VERSION = "wtf-release-r0001";
 export const RELEASE_POLICIES = Object.freeze(["wtf_release_games_read_published", "wtf_release_puzzle_stats_read", "wtf_release_favorite_counts_read",
   "wtf_release_games_admin_read", "wtf_release_games_admin_insert", "wtf_release_games_admin_update", "wtf_release_games_admin_delete"]);
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+
+const OUTSIDE = (ns) => `${ns} <> 'wtf' and ${ns} !~ '^pg_(temp|toast_temp)_' and ${ns} <> 'pg_toast'`;
+/**
+ * The release's fingerprint of catalog metadata OUTSIDE schema wtf. Metadata only: no table
+ * rows, no auth rows. Run with search_path = pg_catalog (so regclass/regproc text is qualified).
+ */
+export const RELEASE_FINGERPRINT_SQL = `(select md5(string_agg(x, E'\\n' order by x)) from (
+  select 'ns:' || n.nspname || ':' || n.nspowner::regrole::text || ':' || coalesce(n.nspacl::text, '') from pg_catalog.pg_namespace n
+   where ${OUTSIDE("n.nspname")}
+  union all
+  select 'rel:' || n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || c.relowner::regrole::text || ':' || coalesce(c.relacl::text, '')
+    from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where ${OUTSIDE("n.nspname")} and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'i', 'I')
+  union all
+  select 'col:' || c.oid::regclass::text || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || a.attgenerated::text || ':' || coalesce(a.attacl::text, '')
+    from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where ${OUTSIDE("n.nspname")} and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum > 0 and not a.attisdropped
+  union all
+  select 'def:' || c.oid::regclass::text || '.' || d.adnum || ':' || md5(pg_get_expr(d.adbin, d.adrelid))
+    from pg_catalog.pg_attrdef d join pg_catalog.pg_class c on c.oid = d.adrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where ${OUTSIDE("n.nspname")}
+  union all
+  select 'con:' || n.nspname || '.' || k.conname || ':' || k.conrelid::regclass::text || ':' || k.contypid::regtype::text || ':' || k.contype::text || ':' || md5(pg_get_constraintdef(k.oid))
+    from pg_catalog.pg_constraint k join pg_catalog.pg_namespace n on n.oid = k.connamespace
+   where ${OUTSIDE("n.nspname")}
+  union all
+  select 'trg:' || t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgenabled::text
+    from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where ${OUTSIDE("n.nspname")}
+  union all
+  select 'pol:' || p.schemaname || '.' || p.tablename || '.' || p.policyname || ':' || p.cmd || ':' || p.permissive || ':' || array_to_string(p.roles, ',') || ':' || coalesce(p.qual, '') || ':' || coalesce(p.with_check, '')
+    from pg_catalog.pg_policies p where p.schemaname <> 'wtf'
+  union all
+  select 'fn:' || p.oid::regprocedure::text || ':' || md5(coalesce(p.prosrc, '')) || ':' || p.prosecdef::text || ':' || coalesce(p.proconfig::text, '') || ':' || p.proowner::regrole::text || ':' || coalesce(p.proacl::text, '')
+    from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+   where ${OUTSIDE("n.nspname")}
+  union all
+  select 'dacl:' || d.defaclrole::regrole::text || ':' || coalesce(n.nspname, '*') || ':' || d.defaclobjtype::text || ':' || coalesce(d.defaclacl::text, '')
+    from pg_catalog.pg_default_acl d left join pg_catalog.pg_namespace n on n.oid = d.defaclnamespace
+   where n.nspname is distinct from 'wtf'
+  union all
+  select 'role:' || r.rolname || ':' || r.rolsuper::text || r.rolinherit::text || r.rolcreaterole::text || r.rolcreatedb::text || r.rolcanlogin::text || r.rolreplication::text || r.rolbypassrls::text
+    from pg_catalog.pg_roles r
+  union all
+  select 'mem:' || m.roleid::regrole::text || '>' || m.member::regrole::text || ':' || m.admin_option::text from pg_catalog.pg_auth_members m
+  union all
+  select 'set:' || s.setdatabase || ':' || s.setrole || ':' || coalesce(s.setconfig::text, '') from pg_catalog.pg_db_role_setting s
+  union all
+  select 'evt:' || e.evtname || ':' || e.evtevent || ':' || e.evtfoid::regprocedure::text || ':' || e.evtenabled::text from pg_catalog.pg_event_trigger e
+  union all
+  select 'pub:' || p.pubname || ':' || p.puballtables::text || ':' || coalesce((select string_agg(r.prrelid::regclass::text, ',' order by r.prrelid::regclass::text)
+      from pg_catalog.pg_publication_rel r join pg_catalog.pg_class c on c.oid = r.prrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'wtf'), '')
+    from pg_catalog.pg_publication p
+) m(x))`;
+
+/**
+ * How many objects OUTSIDE wtf depend on an object in wtf (a foreign key, trigger, default,
+ * column type, view, policy …). DROP SCHEMA wtf CASCADE would silently remove them, so the
+ * down script refuses unless this is 0. Unknown kinds of dependent count as outside (fail closed).
+ */
+export const OUTSIDE_DEPENDENTS_SQL = `(select count(distinct (d.classid, d.objid)) from pg_catalog.pg_depend d
+  where d.deptype in ('n', 'a')
+    and ((d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjid in (select oid from pg_catalog.pg_class where relnamespace = to_regnamespace('wtf')))
+      or (d.refclassid = 'pg_catalog.pg_proc'::regclass and d.refobjid in (select oid from pg_catalog.pg_proc where pronamespace = to_regnamespace('wtf')))
+      or (d.refclassid = 'pg_catalog.pg_type'::regclass and d.refobjid in (select oid from pg_catalog.pg_type where typnamespace = to_regnamespace('wtf')))
+      or (d.refclassid = 'pg_catalog.pg_namespace'::regclass and d.refobjid = to_regnamespace('wtf')))
+    and coalesce(case d.classid
+      when 'pg_catalog.pg_class'::regclass then (select relnamespace from pg_catalog.pg_class where oid = d.objid)
+      when 'pg_catalog.pg_proc'::regclass then (select pronamespace from pg_catalog.pg_proc where oid = d.objid)
+      when 'pg_catalog.pg_type'::regclass then (select typnamespace from pg_catalog.pg_type where oid = d.objid)
+      when 'pg_catalog.pg_constraint'::regclass then (select connamespace from pg_catalog.pg_constraint where oid = d.objid)
+      when 'pg_catalog.pg_trigger'::regclass then (select c.relnamespace from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid where t.oid = d.objid)
+      when 'pg_catalog.pg_attrdef'::regclass then (select c.relnamespace from pg_catalog.pg_attrdef a join pg_catalog.pg_class c on c.oid = a.adrelid where a.oid = d.objid)
+      when 'pg_catalog.pg_policy'::regclass then (select c.relnamespace from pg_catalog.pg_policy p join pg_catalog.pg_class c on c.oid = p.polrelid where p.oid = d.objid)
+      when 'pg_catalog.pg_rewrite'::regclass then (select c.relnamespace from pg_catalog.pg_rewrite r join pg_catalog.pg_class c on c.oid = r.ev_class where r.oid = d.objid)
+    end, 0) is distinct from to_regnamespace('wtf'))`;
+
+/** A digest of every wtf.games row (the content a switch-back would lose); 'empty' for none. */
+export const GAMES_STATE_SQL = `(select coalesce(md5(string_agg(md5(to_jsonb(g)::text), '' order by g.id)), 'empty') from wtf.games g)`;
+
+/**
+ * Which wtf functions each API role may run after R0001. Asserted inside the transaction, so a
+ * project-wide default privilege (pg_default_acl) granting more fails the install. account_email
+ * (SECURITY DEFINER, returns a shared auth user's email) must never be callable by them.
+ */
+export const ANON_EXECUTE = Object.freeze(["is_wtf_admin", "ping", "set_updated_at", "wtf_slugify", "wtf_uid"]);
+export const AUTHENTICATED_EXECUTE = Object.freeze(["complete_my_game", "delete_my_account", "ensure_account", "import_device_history", "is_wtf_admin", "my_account",
+  "my_reconciled_player_stats", "ping", "set_puzzle_favorite", "set_updated_at", "wtf_beta_editing", "wtf_puzzle_has_plays", "wtf_slugify", "wtf_uid"]);
+const executable = (role) => `(select coalesce(string_agg(p.proname, ',' order by p.proname), '') from pg_catalog.pg_proc p where p.pronamespace = to_regnamespace('wtf') and has_function_privilege('${role}', p.oid, 'EXECUTE'))`;
+
+const opening = (label) => openingWith(label, RELEASE_FINGERPRINT_SQL);
+const closing = (label) => closingWith(label, RELEASE_FINGERPRINT_SQL);
 
 const FIXTURE_CHECK = "  -- Fixtures only: a real puzzle id cannot be stored in this preview schema.\n  constraint games_preview_fixture_id check (id ~ '^pv-[0-9]{4}$'),\n";
 
@@ -42,7 +142,8 @@ const RECEIPT_DDL = `create table wtf.release_receipt (
   step text not null,
   detail text not null,
   applied_at timestamptz not null default now(),
-  applied_by text not null default current_user
+  applied_by text not null default current_user,
+  games_state text
 );`;
 
 const COMMUNITY_DDL = `create table wtf.puzzle_stats (
@@ -141,16 +242,30 @@ grant select on wtf.games, wtf.puzzle_stats, wtf.puzzle_favorite_counts to anon,
 grant insert, update, delete on wtf.games to authenticated;   -- RLS: admins only
 grant all on wtf.release_receipt, wtf.games, wtf.puzzle_stats, wtf.puzzle_favorite_counts to service_role;
 
-insert into wtf.release_receipt (step, detail)
-values ('schema', '${RELEASE_VERSION}: ${3 + SIGNIN_TABLES.length} tables, ${SIGNIN_FUNCTIONS.length} functions + held delete stub; no auth FK');
+-- Who may run what, asserted (a project-wide default privilege must not widen it).
+do $exec$
+begin
+  if ${executable("anon")} is distinct from ${lit(ANON_EXECUTE.join(","))} then
+    raise exception '${RELEASE_VERSION}: the public (anon) role could run unexpected wtf functions: %; nothing was changed', ${executable("anon")};
+  end if;
+  if ${executable("authenticated")} is distinct from ${lit(AUTHENTICATED_EXECUTE.join(","))} then
+    raise exception '${RELEASE_VERSION}: signed-in players could run unexpected wtf functions: %; nothing was changed', ${executable("authenticated")};
+  end if;
+end
+$exec$;
+
+insert into wtf.release_receipt (step, detail, games_state)
+values ('schema', '${RELEASE_VERSION}: ${3 + SIGNIN_TABLES.length} tables, ${SIGNIN_FUNCTIONS.length} functions + held delete stub; no auth FK', ${GAMES_STATE_SQL});
 
 ${closing(RELEASE_VERSION)}`;
 }
 
 export function releaseDownSql() {
   return `${header(`WTF RELEASE R0001 DOWN: remove the live schema objects from the shared database`, [
-    "Refuses unless the R0001 receipt is present, and while WTF player/account rows exist unless this",
-    "transaction sets wtf_release.discard_players = 'yes' (release.mjs --discard-players, owner-approved).",
+    "Refuses unless the R0001 receipt is present; while anything OUTSIDE wtf depends on a wtf object;",
+    "while WTF player/account rows exist unless this transaction sets wtf_release.discard_players = 'yes';",
+    "and when wtf.games differs from the last release receipt unless it sets wtf_release.discard_content = 'yes'",
+    "(release.mjs --discard-players / --discard-content, each needing its rollback_discard entry in the gates file).",
     "Drops everything in schema wtf and recreates it EMPTY (it stays in the Data API's exposed schemas).",
     "Storage files are removed through the Storage API (release.mjs cleanup-storage), never here.",
     "Auth users are never touched. The old WTF project is never touched by any release step.",
@@ -168,6 +283,13 @@ begin
   if ((select count(*) from wtf.players) + (select count(*) from wtf.accounts) + (select count(*) from wtf.game_records)) > 0
      and current_setting('wtf_release.discard_players', true) is distinct from 'yes' then
     raise exception '${RELEASE_VERSION} down: WTF player/account rows exist (activity after the switch?); set wtf_release.discard_players only with the owner''s approval; nothing was changed';
+  end if;
+  if (select r.games_state from wtf.release_receipt r where r.games_state is not null order by r.id desc limit 1) is distinct from ${GAMES_STATE_SQL}
+     and current_setting('wtf_release.discard_content', true) is distinct from 'yes' then
+    raise exception '${RELEASE_VERSION} down: wtf.games changed since the last release step (Studio edits after the switch?); export them first (release.mjs export-shared) and set wtf_release.discard_content only with the owner''s approval; nothing was changed';
+  end if;
+  if ${OUTSIDE_DEPENDENTS_SQL} > 0 then
+    raise exception '${RELEASE_VERSION} down: % object(s) outside schema wtf depend on wtf objects and would be dropped with it; nothing was changed', ${OUTSIDE_DEPENDENTS_SQL};
   end if;
 end
 $guard$;
@@ -190,11 +312,13 @@ export function releaseFiles() {
 
 export function releaseManifest(files) {
   return {
-    format: "wtf-release-package/1",
+    format: "wtf-release-package/2",
     version: RELEASE_VERSION,
     schema: "wtf",
     policies: RELEASE_POLICIES,
     non_app_schemas_checked_by_preview: NON_APP_SCHEMAS.length,
+    anon_execute: ANON_EXECUTE,
+    authenticated_execute: AUTHENTICATED_EXECUTE,
     files: [...files].map(([p, b]) => ({ path: p, size: b.length, sha256: sha256(b) })).sort((a, b) => (a.path < b.path ? -1 : 1)),
   };
 }

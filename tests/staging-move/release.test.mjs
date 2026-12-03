@@ -10,19 +10,19 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { addDestSentinels, destStack, loadSource, resetDest, resetSource, sourceStack, writeTargets, ROOT, RUNTIME } from "../../tools/staging-move/fixture.mjs";
-import { loadTargetFile } from "../../tools/staging-move/target.mjs";
+import { loadPublicTarget, loadTargetFile } from "../../tools/staging-move/target.mjs";
 import { psql } from "../../tools/staging-move/lib.mjs";
 import { downloadAssets, exportContent, uploadAssets } from "../../tools/staging-move/move.mjs";
 import * as preview from "../../tools/staging-move/preview.mjs";
-import { REQUIRED_APPROVALS, build, bucket, check, cleanupStorage, headCommit, manifestSha, metadataFingerprint, receipts, rollbackPlan, runImport, runRebase, runSql, smoke, validateGates, verify } from "../../tools/staging-move/release.mjs";
+import { OPERATOR_GATES, RECORDED_DECISIONS, approvalHash, checkPublic, build, bucket, check, cleanupStorage, exportShared, headCommit, manifestSha, metadataFingerprint, receipts, rollbackPlan, runImport, runRebase, runSql, smoke, smokeSite, validateGates, verify } from "../../tools/staging-move/release.mjs";
 import { cutoverCheck } from "../../tools/staging-move/move.mjs";
 import { startLocalSite } from "../../tools/staging-move/local-site.mjs";
 
-let S, D, files, source, dest, gatesFile, M_pre, src0, sentinels0;
+let S, D, files, source, dest, gatesFile, M_pre, src0, sentinels0, pub;
 const RUN = path.join(RUNTIME, "release-run");
 const LOG = path.join(RUNTIME, "release-log");
 const qd = (sql) => psql(D.dbUrl, sql);
@@ -33,10 +33,12 @@ const sourceSnapshot = () => Object.fromEntries(["public.games", "auth.users", "
 
 function writeGates(over = {}) {
   const g = {
-    format: "wtf-release-gates/1", approved_by: "fixture-rehearsal", approved_at: new Date().toISOString(),
-    candidate_commit: headCommit(), release_manifest_sha256: manifestSha(),
+    format: "wtf-release-gates/2", candidate_commit: headCommit(), release_manifest_sha256: manifestSha(),
     baseline_deployment: { id: 8219962693, sha: "5f6fa1ce82ce43cca0f09c474e9a8f16f9f5be2b" },
-    approvals: Object.fromEntries(Object.keys(REQUIRED_APPROVALS).map((k) => [k, true])), ...over,
+    decisions: Object.fromEntries(Object.keys(RECORDED_DECISIONS).map((k) => [k, true])),
+    founder_approval: { approved: true, approved_by: "fixture-rehearsal", approved_at: new Date().toISOString(), approval_sha256: approvalHash() },
+    operator_gates: Object.fromEntries(Object.keys(OPERATOR_GATES).map((k) => [k, true])),
+    rollback_discard: { players: false, content: false }, ...over,
   };
   const f = path.join(RUNTIME, `gates-${Math.random().toString(36).slice(2)}.json`);
   writeFileSync(f, JSON.stringify(g));
@@ -70,6 +72,10 @@ before(async () => {
   src0 = sourceSnapshot();
   sentinels0 = sentinelCounts();
   gatesFile = writeGates();
+  // The non-secret view of the shared project: URL + anon key only.
+  const pubFile = path.join(RUNTIME, "targets", "shared-public.json");
+  writeFileSync(pubFile, JSON.stringify({ role: "public", label: "fixture-shared-public", storage_origin: D.apiUrl, anon_key: D.anonKey }));
+  pub = loadPublicTarget(pubFile);
 });
 after(() => { for (const f of [gatesFile]) rmSync(f, { force: true }); });
 
@@ -83,17 +89,33 @@ test("package: pinned bytes; the release SQL names no auth table, Storage or acc
   assert.match(sql, /revoke execute on all functions in schema wtf from public;/);
 });
 
-test("gates: incomplete, stale or fixture-signed (for a hosted target) gates are refused", () => {
+test("gates: one founder approval bound to its exact text, recorded decisions, operator gates; anything else is refused", () => {
   assert.throws(() => validateGates(null), /--gates G\.json is required/);
-  const missing = writeGates({ approvals: { ...Object.fromEntries(Object.keys(REQUIRED_APPROVALS).map((k) => [k, true])), players_start_fresh: false } });
-  assert.throws(() => validateGates(missing), /gates not approved: players_start_fresh/);
-  const stale = writeGates({ candidate_commit: "0".repeat(40) });
-  assert.throws(() => validateGates(stale), /signed for 0{40}/);
-  const otherPkg = writeGates({ release_manifest_sha256: "f".repeat(64) });
-  assert.throws(() => validateGates(otherPkg), /different release package/);
+  const cases = [
+    [{ founder_approval: { approved: false, approved_by: "fixture-rehearsal", approved_at: "x", approval_sha256: approvalHash() } }, /founder approval is not signed/],
+    [{ founder_approval: { approved: true, approved_by: "fixture-rehearsal", approved_at: "x", approval_sha256: "0".repeat(64) } }, /signed for different text/],
+    [{ decisions: { hosted_move_prep: true, beta_player_restart: true } }, /recorded decisions missing: keep_old_project/],
+    [{ operator_gates: { studio_freeze: true } }, /operator gates not passed: rainbow_owner_reviewed/],
+    [{ candidate_commit: "0".repeat(40) }, /signed for 0{40}/],
+    [{ release_manifest_sha256: "f".repeat(64) }, /different release package/],
+    [{ format: "wtf-release-gates/1" }, /wrong format/],
+    [{ operator_gates: { studio_freeze: true, rainbow_owner_reviewed: true } }, /operator gates not passed: production_freeze/],
+    [{ baseline_deployment: { id: 1, sha: "0".repeat(40) } }, /is not an ancestor of this candidate/],
+    [{ rollback_discard: { everything: true } }, /rollback_discard\.everything is not a known discard/],
+    [{ rollback_discard: { players: true } }, /rollback_discard\.players must be false or \{ approved: true/],
+  ];
+  for (const [over, re] of cases) {
+    const f = writeGates(over);
+    assert.throws(() => validateGates(f), re);
+    rmSync(f);
+  }
   assert.throws(() => validateGates(gatesFile, { remote: true }), /fixture gates cannot authorize a hosted run/);
-  assert.equal(validateGates(gatesFile).approved_by, "fixture-rehearsal");
-  for (const f of [missing, stale, otherPkg]) rmSync(f);
+  // Hosted runs execute committed code only (the guard code itself included).
+  const signed = writeGates({ founder_approval: { approved: true, approved_by: "Deb (rehearsal of the signature)", approved_at: "2026-12-03T00:00:00Z", approval_sha256: approvalHash() } });
+  assert.throws(() => validateGates(signed, { remote: true, dirty: () => [" M tools/staging-move/release.mjs"] }), /uncommitted changes/);
+  assert.equal(validateGates(signed, { remote: true, dirty: () => [] }).founder_approval.approved, true);
+  rmSync(signed);
+  assert.equal(validateGates(gatesFile).founder_approval.approved_by, "fixture-rehearsal");
 });
 
 // ------------------------------------------------------------ read-only checks, retire the preview, install
@@ -104,7 +126,14 @@ test("check (read-only): the shared project is identified, the preview is seen, 
   assert.equal(c.data_api_exposes_wtf, true);
   assert.equal(c.auth_anonymous_signins, false);
   assert.equal(c.ready_for_schema, false);
+  assert.equal(c.outside_dependents_on_wtf, 0);
+  assert.deepEqual(c.default_privileges_for_api_roles, []);
   assert.equal(metadataFingerprint(dest), M_pre);
+  const p = await checkPublic({ target: pub });
+  assert.equal(p.auth_anonymous_signins, false);
+  assert.equal(p.data_api_exposes_wtf, true);
+  assert.equal(p.wtf_public_state, "synthetic preview present");
+  assert.equal(p.preview_images_public, true);
   assert.throws(() => runSql({ dest, step: "schema", logTo: LOG, apply: true }), /schema wtf already holds objects \(the synthetic preview\? retire it first\); nothing was changed/);
 });
 
@@ -124,6 +153,12 @@ test("old project, read-only: export and image download at cutover time", async 
 });
 
 test("R0001: dry run creates nothing; applied with its receipt; a second run is refused; nothing outside wtf moved", () => {
+  // A project-wide default privilege that would let the public run wtf functions (account_email
+  // returns a shared user's email) fails the install inside its transaction.
+  qd("alter default privileges grant execute on functions to anon");
+  assert.throws(() => runSql({ dest, step: "schema", logTo: LOG, apply: false }), /the public \(anon\) role could run unexpected wtf functions: account_email,/);
+  qd("alter default privileges revoke execute on functions from anon");
+  assert.equal(metadataFingerprint(dest), M_pre, "fixture default privileges restored");
   runSql({ dest, step: "schema", logTo: LOG, apply: false });
   assert.equal(qd("select count(*) from pg_class where relnamespace = 'wtf'::regnamespace"), "0");
   const r = runSql({ dest, step: "schema", logTo: LOG, apply: true });
@@ -150,6 +185,9 @@ test("files and content: bucket via the Storage API, images once, games once (re
   const v = await verify({ dest, dir: RUN });
   assert.deepEqual(v.failures, []);
   assert.equal(v.public_games, 6, "the public sees the 6 published games only");
+  const p = await checkPublic({ target: pub });
+  assert.equal(p.wtf_public_state, "release installed");
+  assert.equal(p.public_games, 6);
   assert.equal(metadataFingerprint(dest), M_pre);
 });
 
@@ -184,26 +222,66 @@ test("smoke: the switched site passes; a site still built for the old project fa
     assert.equal(r.pass, false);
     assert.equal(r.results.find((x) => x.check === "the deployed build points at the shared project").pass, false);
     assert.equal(r.results.find((x) => x.check === "the deployed build no longer names the old project").pass, false);
+    // The site-only switch-back check (no target file): the old project's build passes it.
+    const back = await smokeSite({ site: stale.origin, expectOrigin: S.apiUrl, forbidOrigin: D.apiUrl });
+    assert.equal(back.pass, true, JSON.stringify(back.results));
+    assert.ok(back.results[1].detail.chunks > 1, "lazy chunks are scanned too");
   } finally {
     await stale.close();
     rmSync(stale.dist, { recursive: true, force: true });
+  }
+  // A malformed schema setting never builds (it would otherwise read another game's public tables).
+  assert.throws(() => execFileSync("npx", ["vite", "build", "--outDir", path.join(os.tmpdir(), "wtf-never-built")], { cwd: ROOT, env: { ...process.env, VITE_SUPABASE_URL: D.apiUrl, VITE_SUPABASE_ANON_KEY: D.anonKey, VITE_SUPABASE_DB_SCHEMA: "WTF" }, stdio: "pipe" }), /refusing to fall back to "public"/);
+});
+
+test("smoke-site: the switched site fails a switch-back check", async () => {
+  const switched = await buildSite({ VITE_SUPABASE_URL: D.apiUrl, VITE_SUPABASE_ANON_KEY: D.anonKey, VITE_SUPABASE_DB_SCHEMA: "wtf", VITE_GUEST_MODE: "device", VITE_PLATFORM_DISCOVERY_URL: "" }, 5180);
+  try {
+    const r = await smokeSite({ site: switched.origin, expectOrigin: S.apiUrl, forbidOrigin: D.apiUrl });
+    assert.equal(r.pass, false);
+    assert.equal(r.results.filter((x) => !x.pass).length, 2);
+  } finally {
+    await switched.close();
+    rmSync(switched.dist, { recursive: true, force: true });
   }
 });
 
 // ------------------------------------------------------------ rollback
 
 test("rollback: the plan names the baseline deployment; the shared copy comes out only with approval; the old project never moved", async () => {
-  const plan = rollbackPlan({ gates: JSON.parse(readFileSync(gatesFile, "utf8")) });
+  const plan = rollbackPlan({ gates: validateGates(gatesFile) });
+  assert.match(plan.steps[0], /JUST BEFORE the switch/);
   assert.match(plan.steps[0], /5f6fa1ce82ce/);
+  assert.match(plan.steps[0], /Never "Redeploy"/);
+  assert.ok(plan.steps.some((s) => /smoke-site/.test(s)));
   assert.ok(plan.steps.some((s) => /Never: delete or pause the old WTF project/.test(s)));
-  // Players signed up during the window (the browser check's fixture people): refused without approval.
+  const gates = validateGates(gatesFile);
+  const approved = (who) => ({ approved: true, approved_by: who, approved_at: new Date().toISOString() });
+  const both = validateGates(writeGates({ rollback_discard: { players: approved("fixture-rehearsal"), content: approved("fixture-rehearsal") } }));
+  // Players signed up during the window (the browser check's fixture people): refused without approval,
+  // and the flag alone is not approval.
   assert.throws(() => runSql({ dest, step: "down", logTo: LOG, apply: true }), /player\/account rows exist/);
+  assert.throws(() => runSql({ dest, step: "down", logTo: LOG, apply: true, discardPlayers: true, gates }), /needs the founder's signed rollback_discard\.players/);
+  // A Studio edit made in the shared project after the switch: refused until exported and approved.
+  qd("update wtf.games set theme_title = theme_title || ' (edited after the switch)' where id = (select min(id) from wtf.games)");
+  const onlyPlayers = validateGates(writeGates({ rollback_discard: { players: approved("fixture-rehearsal"), content: false } }));
+  assert.throws(() => runSql({ dest, step: "down", logTo: LOG, apply: true, discardPlayers: true, gates: onlyPlayers }), /wtf\.games changed since the last release step/);
+  const exported = exportShared({ dest, out: path.join(RUNTIME, "release-shared-export") });
+  assert.equal(exported.games, 8);
+  assert.equal((statSync(exported.file).mode & 0o777).toString(8), "600");
+  // Something outside wtf that depends on it (would vanish with CASCADE): refused, whatever is approved.
+  qd("create table public.wtf_dependent_probe (game_id text references wtf.games(id))");
+  assert.equal((await check({ dest })).outside_dependents_on_wtf, 1);
+  assert.throws(() => runSql({ dest, step: "down", logTo: LOG, apply: true, discardPlayers: true, discardContent: true, gates: both }), /1 object\(s\) outside schema wtf depend on wtf objects/);
+  qd("drop table public.wtf_dependent_probe");
+  assert.equal(metadataFingerprint(dest), M_pre);
   const files0 = await cleanupStorage({ dest, dir: RUN, logTo: LOG, apply: true });
   assert.equal(files0.deleted, 17);
-  const down = runSql({ dest, step: "down", logTo: LOG, apply: true, discardPlayers: true });
+  const down = runSql({ dest, step: "down", logTo: LOG, apply: true, discardPlayers: true, discardContent: true, gates: both });
   assert.deepEqual(down.receipts, []);
   assert.equal(qd("select count(*) from pg_class where relnamespace = 'wtf'::regnamespace"), "0");
   assert.equal(metadataFingerprint(dest), M_pre, "the shared project's catalog outside wtf is exactly as before");
   assert.deepEqual(sentinelCounts(), sentinels0, "other games' rows unchanged (test-side check on synthetic sentinels)");
   assert.deepEqual(sourceSnapshot(), src0, "the old project is exactly as it was: content, people, files");
+  assert.equal((await checkPublic({ target: pub })).wtf_public_state, "no games table (empty wtf)");
 });

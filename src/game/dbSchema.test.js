@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import { dbSchema, profileHeaders } from "./dbSchema.js";
 
 describe("dbSchema", () => {
-  it("defaults to public when unset, empty or not a plain identifier", () => {
+  it("defaults to public only when unset or blank", () => {
     expect(dbSchema(undefined)).toBe("public");
+    expect(dbSchema(null)).toBe("public");
     expect(dbSchema("")).toBe("public");
     expect(dbSchema("  ")).toBe("public");
-    expect(dbSchema("wtf; drop")).toBe("public");
-    expect(dbSchema("WTF")).toBe("public");
-    expect(dbSchema("a".repeat(64))).toBe("public");
+  });
+  it("fails closed on a value that is set but not a plain identifier (never falls back to public)", () => {
+    for (const bad of ["wtf; drop", "WTF", "a".repeat(64), "wtf-trivia", "1wtf"]) {
+      expect(() => dbSchema(bad)).toThrow(/refusing to fall back to "public"/);
+    }
   });
   it("accepts a plain lower-case identifier, trimmed", () => {
     expect(dbSchema("wtf")).toBe("wtf");

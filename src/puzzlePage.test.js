@@ -183,6 +183,18 @@ describe("loadPreviewGame", () => {
     await loadPreviewGame("g-cage", { fetchImpl: viaVite, env: { VITE_SUPABASE_URL: "https://db.test/", VITE_SUPABASE_ANON_KEY: "pk", VITE_SUPABASE_DB_SCHEMA: "wtf" } });
     expect(viaVite.mock.calls[0][1].headers["Accept-Profile"]).toBe("wtf");
   });
+
+  it("never reads another schema when the configured one is malformed (fails closed)", async () => {
+    const network = fakeNetwork();
+    await expect(loadPreviewGame("g-cage", { fetchImpl: network, env: { VITE_SUPABASE_URL: "https://db.test/", VITE_SUPABASE_ANON_KEY: "pk", SUPABASE_DB_SCHEMA: "WTF" } }))
+      .rejects.toThrow(/refusing to fall back/);
+    expect(network.mock.calls.filter(([u]) => String(u).includes("/rest/v1/"))).toHaveLength(0);
+    // The link itself still gets the site's ordinary page, naming no puzzle.
+    const res = fakeRes();
+    await handler(req("g-cage"), res, { fetchImpl: network, env: { ...ENV, SUPABASE_DB_SCHEMA: "WTF" } });
+    expect(res.headers["x-puzzle-preview"]).toBe("site");
+    expect(network.mock.calls.filter(([u]) => String(u).includes("/rest/v1/"))).toHaveLength(0);
+  });
 });
 
 // /quiz/<slug>: vercel.json rewrites it to /api/puzzle?slug=<slug>.

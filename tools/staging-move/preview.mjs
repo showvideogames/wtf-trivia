@@ -34,6 +34,7 @@ import {
 } from "./preview-package.mjs";
 import { loadTargetFile } from "./target.mjs";
 import { checkDestination } from "./move.mjs";
+import { storageAbsent } from "./lib.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PKG = path.join(ROOT, PREVIEW_DIR);
@@ -140,13 +141,13 @@ const keyHeaders = (dest) => {
 const publicUrl = (dest, name) => `${dest.storageOrigin}/storage/v1/object/public/${BUCKET}/${name.split("/").map(encodeURIComponent).join("/")}`;
 async function getBucket(dest) {
   const r = await fetch(`${dest.storageOrigin}/storage/v1/bucket/${BUCKET}`, { headers: keyHeaders(dest), redirect: "error" });
-  if (r.status === 404 || r.status === 400) return null;
+  if (await storageAbsent(r)) return null;
   if (!r.ok) refuse(`bucket lookup: HTTP ${r.status}`);
   return r.json();
 }
 async function listObjects(dest, prefix = "") {
   const r = await fetch(`${dest.storageOrigin}/storage/v1/object/list/${BUCKET}`, { method: "POST", headers: { ...keyHeaders(dest), "Content-Type": "application/json" }, body: JSON.stringify({ prefix, limit: 1000, offset: 0 }), redirect: "error" });
-  if (r.status === 404 || r.status === 400) return [];
+  if (await storageAbsent(r)) return [];
   if (!r.ok) refuse(`list: HTTP ${r.status}`);
   const out = [];
   for (const e of await r.json()) {
@@ -158,6 +159,7 @@ async function listObjects(dest, prefix = "") {
 }
 
 export async function bucket({ dest, logTo, apply }) {
+  checkDestination(dest); // the shared project, not WTF's own (public.games absent)
   const dir = logDir(logTo);
   const manifest = readManifest();
   const existing = await getBucket(dest);
@@ -178,6 +180,7 @@ export async function bucket({ dest, logTo, apply }) {
 }
 
 export async function upload({ dest, logTo, apply }) {
+  checkDestination(dest); // the shared project, not WTF's own (public.games absent)
   const dir = logDir(logTo);
   const manifest = readManifest();
   const result = { mode: apply ? "apply" : "dry-run", to_upload: 0, uploaded: 0, already_identical: 0 };
@@ -201,6 +204,7 @@ export async function upload({ dest, logTo, apply }) {
 }
 
 export async function cleanupStorage({ dest, logTo, apply }) {
+  checkDestination(dest); // the shared project, not WTF's own (public.games absent)
   const dir = logDir(logTo);
   const manifest = readManifest();
   const present = await listObjects(dest);

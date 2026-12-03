@@ -64,18 +64,18 @@ export const header = (title, lines) => [
   "-- ============================================================================",
 ].join("\n");
 
-export const opening = (label) => `begin;
+export const opening = (label, fingerprint = METADATA_FINGERPRINT_SQL) => `begin;
 set local lock_timeout = '3s';
 set local statement_timeout = '30s';
 set local idle_in_transaction_session_timeout = '60s';
 set local search_path = pg_catalog;
 -- Catalog metadata outside schema wtf, before (metadata only; no rows are read).
-do $meta$ begin perform set_config('wtf_preview.meta_before', ${METADATA_FINGERPRINT_SQL}, true); end $meta$;
+do $meta$ begin perform set_config('wtf_preview.meta_before', ${fingerprint}, true); end $meta$;
 -- (${label})`;
 
-export const closing = (label) => `-- Nothing outside schema wtf may have changed in this transaction.
+export const closing = (label, fingerprint = METADATA_FINGERPRINT_SQL) => `-- Nothing outside schema wtf may have changed in this transaction.
 do $meta$ begin
-  if current_setting('wtf_preview.meta_before') is distinct from ${METADATA_FINGERPRINT_SQL} then
+  if current_setting('wtf_preview.meta_before') is distinct from ${fingerprint} then
     raise exception '${label}: catalog objects outside schema wtf changed during this transaction; rolled back, nothing was changed';
   end if;
 end $meta$;
@@ -465,7 +465,8 @@ function selectStatement(st) {
     return `alter:${m[1]}`;
   }
   if ((m = /^CREATE (?:UNIQUE )?INDEX \w+ ON wtf\.(\w+)/.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `index:${m[1]}` : null;
-  if ((m = /^CREATE TRIGGER (\w+) /.exec(s))) return SIGNIN_TRIGGERS.includes(m[1]) ? `trigger:${m[1]}` : null;
+  // Only triggers ON a wtf table (an allow-listed name on any other table is not selected).
+  if ((m = /^CREATE TRIGGER (\w+) .* ON wtf\.\w+ /.exec(s))) return SIGNIN_TRIGGERS.includes(m[1]) ? `trigger:${m[1]}` : null;
   if ((m = /^CREATE POLICY .* ON wtf\.(\w+) /.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `policy:${m[1]}` : null;
   if ((m = /^COMMENT ON (?:TABLE|COLUMN) wtf\.(\w+)/.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `comment:${m[1]}` : null;
   if ((m = /^COMMENT ON FUNCTION wtf\.(\w+)\(/.exec(s))) return SIGNIN_FUNCTIONS.includes(m[1]) ? `comment:${m[1]}` : null;

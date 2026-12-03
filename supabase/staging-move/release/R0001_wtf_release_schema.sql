@@ -17,19 +17,52 @@ set local idle_in_transaction_session_timeout = '60s';
 set local search_path = pg_catalog;
 -- Catalog metadata outside schema wtf, before (metadata only; no rows are read).
 do $meta$ begin perform set_config('wtf_preview.meta_before', (select md5(string_agg(x, E'\n' order by x)) from (
-  select 'ns:' || n.nspname from pg_catalog.pg_namespace n
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_'
+  select 'ns:' || n.nspname || ':' || n.nspowner::regrole::text || ':' || coalesce(n.nspacl::text, '') from pg_catalog.pg_namespace n
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
   union all
-  select 'rel:' || n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity::text || ':' || coalesce(c.relacl::text, '')
+  select 'rel:' || n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || c.relowner::regrole::text || ':' || coalesce(c.relacl::text, '')
     from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'i', 'I')
   union all
-  select 'pol:' || p.schemaname || '.' || p.tablename || '.' || p.policyname || ':' || p.cmd || ':' || array_to_string(p.roles, ',') || ':' || coalesce(p.qual, '') || ':' || coalesce(p.with_check, '')
+  select 'col:' || c.oid::regclass::text || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || a.attgenerated::text || ':' || coalesce(a.attacl::text, '')
+    from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast' and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum > 0 and not a.attisdropped
+  union all
+  select 'def:' || c.oid::regclass::text || '.' || d.adnum || ':' || md5(pg_get_expr(d.adbin, d.adrelid))
+    from pg_catalog.pg_attrdef d join pg_catalog.pg_class c on c.oid = d.adrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'con:' || n.nspname || '.' || k.conname || ':' || k.conrelid::regclass::text || ':' || k.contypid::regtype::text || ':' || k.contype::text || ':' || md5(pg_get_constraintdef(k.oid))
+    from pg_catalog.pg_constraint k join pg_catalog.pg_namespace n on n.oid = k.connamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'trg:' || t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgenabled::text
+    from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'pol:' || p.schemaname || '.' || p.tablename || '.' || p.policyname || ':' || p.cmd || ':' || p.permissive || ':' || array_to_string(p.roles, ',') || ':' || coalesce(p.qual, '') || ':' || coalesce(p.with_check, '')
     from pg_catalog.pg_policies p where p.schemaname <> 'wtf'
   union all
-  select 'fn:' || p.oid::pg_catalog.regprocedure::text || ':' || md5(coalesce(p.prosrc, '')) || ':' || coalesce(p.proacl::text, '')
+  select 'fn:' || p.oid::regprocedure::text || ':' || md5(coalesce(p.prosrc, '')) || ':' || p.prosecdef::text || ':' || coalesce(p.proconfig::text, '') || ':' || p.proowner::regrole::text || ':' || coalesce(p.proacl::text, '')
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_'
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'dacl:' || d.defaclrole::regrole::text || ':' || coalesce(n.nspname, '*') || ':' || d.defaclobjtype::text || ':' || coalesce(d.defaclacl::text, '')
+    from pg_catalog.pg_default_acl d left join pg_catalog.pg_namespace n on n.oid = d.defaclnamespace
+   where n.nspname is distinct from 'wtf'
+  union all
+  select 'role:' || r.rolname || ':' || r.rolsuper::text || r.rolinherit::text || r.rolcreaterole::text || r.rolcreatedb::text || r.rolcanlogin::text || r.rolreplication::text || r.rolbypassrls::text
+    from pg_catalog.pg_roles r
+  union all
+  select 'mem:' || m.roleid::regrole::text || '>' || m.member::regrole::text || ':' || m.admin_option::text from pg_catalog.pg_auth_members m
+  union all
+  select 'set:' || s.setdatabase || ':' || s.setrole || ':' || coalesce(s.setconfig::text, '') from pg_catalog.pg_db_role_setting s
+  union all
+  select 'evt:' || e.evtname || ':' || e.evtevent || ':' || e.evtfoid::regprocedure::text || ':' || e.evtenabled::text from pg_catalog.pg_event_trigger e
+  union all
+  select 'pub:' || p.pubname || ':' || p.puballtables::text || ':' || coalesce((select string_agg(r.prrelid::regclass::text, ',' order by r.prrelid::regclass::text)
+      from pg_catalog.pg_publication_rel r join pg_catalog.pg_class c on c.oid = r.prrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'wtf'), '')
+    from pg_catalog.pg_publication p
 ) m(x)), true); end $meta$;
 -- (wtf-release-r0001)
 set local check_function_bodies = false;
@@ -58,7 +91,8 @@ create table wtf.release_receipt (
   step text not null,
   detail text not null,
   applied_at timestamptz not null default now(),
-  applied_by text not null default current_user
+  applied_by text not null default current_user,
+  games_state text
 );
 
 create table wtf.games (
@@ -1197,25 +1231,70 @@ grant select on wtf.games, wtf.puzzle_stats, wtf.puzzle_favorite_counts to anon,
 grant insert, update, delete on wtf.games to authenticated;   -- RLS: admins only
 grant all on wtf.release_receipt, wtf.games, wtf.puzzle_stats, wtf.puzzle_favorite_counts to service_role;
 
-insert into wtf.release_receipt (step, detail)
-values ('schema', 'wtf-release-r0001: 10 tables, 25 functions + held delete stub; no auth FK');
+-- Who may run what, asserted (a project-wide default privilege must not widen it).
+do $exec$
+begin
+  if (select coalesce(string_agg(p.proname, ',' order by p.proname), '') from pg_catalog.pg_proc p where p.pronamespace = to_regnamespace('wtf') and has_function_privilege('anon', p.oid, 'EXECUTE')) is distinct from 'is_wtf_admin,ping,set_updated_at,wtf_slugify,wtf_uid' then
+    raise exception 'wtf-release-r0001: the public (anon) role could run unexpected wtf functions: %; nothing was changed', (select coalesce(string_agg(p.proname, ',' order by p.proname), '') from pg_catalog.pg_proc p where p.pronamespace = to_regnamespace('wtf') and has_function_privilege('anon', p.oid, 'EXECUTE'));
+  end if;
+  if (select coalesce(string_agg(p.proname, ',' order by p.proname), '') from pg_catalog.pg_proc p where p.pronamespace = to_regnamespace('wtf') and has_function_privilege('authenticated', p.oid, 'EXECUTE')) is distinct from 'complete_my_game,delete_my_account,ensure_account,import_device_history,is_wtf_admin,my_account,my_reconciled_player_stats,ping,set_puzzle_favorite,set_updated_at,wtf_beta_editing,wtf_puzzle_has_plays,wtf_slugify,wtf_uid' then
+    raise exception 'wtf-release-r0001: signed-in players could run unexpected wtf functions: %; nothing was changed', (select coalesce(string_agg(p.proname, ',' order by p.proname), '') from pg_catalog.pg_proc p where p.pronamespace = to_regnamespace('wtf') and has_function_privilege('authenticated', p.oid, 'EXECUTE'));
+  end if;
+end
+$exec$;
+
+insert into wtf.release_receipt (step, detail, games_state)
+values ('schema', 'wtf-release-r0001: 10 tables, 25 functions + held delete stub; no auth FK', (select coalesce(md5(string_agg(md5(to_jsonb(g)::text), '' order by g.id)), 'empty') from wtf.games g));
 
 -- Nothing outside schema wtf may have changed in this transaction.
 do $meta$ begin
   if current_setting('wtf_preview.meta_before') is distinct from (select md5(string_agg(x, E'\n' order by x)) from (
-  select 'ns:' || n.nspname from pg_catalog.pg_namespace n
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_'
+  select 'ns:' || n.nspname || ':' || n.nspowner::regrole::text || ':' || coalesce(n.nspacl::text, '') from pg_catalog.pg_namespace n
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
   union all
-  select 'rel:' || n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity::text || ':' || coalesce(c.relacl::text, '')
+  select 'rel:' || n.nspname || '.' || c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':' || c.relowner::regrole::text || ':' || coalesce(c.relacl::text, '')
     from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'i', 'I')
   union all
-  select 'pol:' || p.schemaname || '.' || p.tablename || '.' || p.policyname || ':' || p.cmd || ':' || array_to_string(p.roles, ',') || ':' || coalesce(p.qual, '') || ':' || coalesce(p.with_check, '')
+  select 'col:' || c.oid::regclass::text || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || a.attgenerated::text || ':' || coalesce(a.attacl::text, '')
+    from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast' and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum > 0 and not a.attisdropped
+  union all
+  select 'def:' || c.oid::regclass::text || '.' || d.adnum || ':' || md5(pg_get_expr(d.adbin, d.adrelid))
+    from pg_catalog.pg_attrdef d join pg_catalog.pg_class c on c.oid = d.adrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'con:' || n.nspname || '.' || k.conname || ':' || k.conrelid::regclass::text || ':' || k.contypid::regtype::text || ':' || k.contype::text || ':' || md5(pg_get_constraintdef(k.oid))
+    from pg_catalog.pg_constraint k join pg_catalog.pg_namespace n on n.oid = k.connamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'trg:' || t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgenabled::text
+    from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'pol:' || p.schemaname || '.' || p.tablename || '.' || p.policyname || ':' || p.cmd || ':' || p.permissive || ':' || array_to_string(p.roles, ',') || ':' || coalesce(p.qual, '') || ':' || coalesce(p.with_check, '')
     from pg_catalog.pg_policies p where p.schemaname <> 'wtf'
   union all
-  select 'fn:' || p.oid::pg_catalog.regprocedure::text || ':' || md5(coalesce(p.prosrc, '')) || ':' || coalesce(p.proacl::text, '')
+  select 'fn:' || p.oid::regprocedure::text || ':' || md5(coalesce(p.prosrc, '')) || ':' || p.prosecdef::text || ':' || coalesce(p.proconfig::text, '') || ':' || p.proowner::regrole::text || ':' || coalesce(p.proacl::text, '')
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_'
+   where n.nspname <> 'wtf' and n.nspname !~ '^pg_(temp|toast_temp)_' and n.nspname <> 'pg_toast'
+  union all
+  select 'dacl:' || d.defaclrole::regrole::text || ':' || coalesce(n.nspname, '*') || ':' || d.defaclobjtype::text || ':' || coalesce(d.defaclacl::text, '')
+    from pg_catalog.pg_default_acl d left join pg_catalog.pg_namespace n on n.oid = d.defaclnamespace
+   where n.nspname is distinct from 'wtf'
+  union all
+  select 'role:' || r.rolname || ':' || r.rolsuper::text || r.rolinherit::text || r.rolcreaterole::text || r.rolcreatedb::text || r.rolcanlogin::text || r.rolreplication::text || r.rolbypassrls::text
+    from pg_catalog.pg_roles r
+  union all
+  select 'mem:' || m.roleid::regrole::text || '>' || m.member::regrole::text || ':' || m.admin_option::text from pg_catalog.pg_auth_members m
+  union all
+  select 'set:' || s.setdatabase || ':' || s.setrole || ':' || coalesce(s.setconfig::text, '') from pg_catalog.pg_db_role_setting s
+  union all
+  select 'evt:' || e.evtname || ':' || e.evtevent || ':' || e.evtfoid::regprocedure::text || ':' || e.evtenabled::text from pg_catalog.pg_event_trigger e
+  union all
+  select 'pub:' || p.pubname || ':' || p.puballtables::text || ':' || coalesce((select string_agg(r.prrelid::regclass::text, ',' order by r.prrelid::regclass::text)
+      from pg_catalog.pg_publication_rel r join pg_catalog.pg_class c on c.oid = r.prrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'wtf'), '')
+    from pg_catalog.pg_publication p
 ) m(x)) then
     raise exception 'wtf-release-r0001: catalog objects outside schema wtf changed during this transaction; rolled back, nothing was changed';
   end if;

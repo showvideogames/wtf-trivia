@@ -228,6 +228,52 @@ test("release package: pinned bytes, wrapped steps are bounded, metadata-checked
   assert.ok(wrapped.indexOf("insert into wtf.release_receipt") > wrapped.indexOf("insert into wtf.games"));
   assert.ok(wrapped.indexOf("insert into wtf.release_receipt") < wrapped.lastIndexOf("commit;"));
   assert.equal(wrapped.split("begin;").length, 2, "still exactly one transaction");
-  assert.deepEqual(Object.keys(rel.REQUIRED_APPROVALS).length, 11);
+  assert.deepEqual(Object.keys(rel.RECORDED_DECISIONS), ["hosted_move_prep", "beta_player_restart", "keep_old_project"]);
+  assert.deepEqual(Object.keys(rel.OPERATOR_GATES), ["studio_freeze", "rainbow_owner_reviewed", "production_freeze"]);
+  assert.deepEqual(Object.keys(rel.DISCARDS), ["players", "content"]);
+  assert.match(rel.approvalHash(), /^[0-9a-f]{64}$/);
   assert.throws(() => rel.validateGates(null), /required/);
+  // Review fixes: the down script refuses while anything outside wtf depends on wtf, and when content
+  // changed since the last receipt; the install asserts which functions the API roles may run.
+  const down = releaseDownSql();
+  assert.match(down, /object\(s\) outside schema wtf depend on wtf objects/);
+  assert.ok(down.indexOf("depend on wtf objects") < down.indexOf("drop schema wtf cascade"), "dependency guard before the drop");
+  assert.match(down, /current_setting\('wtf_release\.discard_content', true\) is distinct from 'yes'/);
+  assert.match(schema, /the public \(anon\) role could run unexpected wtf functions/);
+  assert.ok(schema.indexOf("could run unexpected wtf functions") < schema.indexOf("insert into wtf.release_receipt"));
+  for (const sql of [schema, down]) for (const k of ["'con:'", "'trg:'", "'def:'", "'col:'", "'dacl:'", "'role:'", "'mem:'", "'evt:'", "'pub:'"]) assert.ok(sql.includes(k), `release proof covers ${k}`);
+  assert.match(wrapped, /insert into wtf\.release_receipt \(step, detail, games_state\)/);
+  // Errors keep the ERROR line but never DETAIL/CONTEXT or key values (they can quote puzzle content).
+  const scrubbed = rel.scrub('psql: ERROR:  duplicate key value violates unique constraint "games_slug_key"\nDETAIL:  Key (slug)=(secret-slug) already exists.\nCONTEXT:  SQL statement "insert …"');
+  assert.match(scrubbed, /ERROR:  duplicate key value/);
+  assert.doesNotMatch(scrubbed, /secret-slug|DETAIL|CONTEXT/);
+});
+
+test("storage: only a real 'not found' counts as absent (auth errors and other 400s do not)", async () => {
+  const { storageAbsent } = await import("../../tools/staging-move/lib.mjs");
+  const res = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  assert.equal(await storageAbsent(res(404, {})), true);
+  assert.equal(await storageAbsent(res(400, { statusCode: "404", error: "Bucket not found", message: "Bucket not found" })), true);
+  assert.equal(await storageAbsent(res(400, { statusCode: "403", error: "Unauthorized", message: "invalid signature" })), false);
+  assert.equal(await storageAbsent(res(400, { message: "Invalid JWT" })), false);
+  assert.equal(await storageAbsent(res(401, {})), false);
+  assert.equal(await storageAbsent(res(200, [])), false);
+});
+
+test("public targets: URL + anon key only, no secrets, the same hosted confirmation", async () => {
+  const { loadPublicTarget } = await import("../../tools/staging-move/target.mjs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "wtf-pub-"));
+  const write = (spec) => { const f = path.join(dir, `${Math.random()}.json`); writeFileSync(f, JSON.stringify(spec)); return f; };
+  const ref = "abcdefghijklmnopqrst";
+  const hostedSpec = { role: "public", label: "shared-public", project_ref: ref, storage_origin: `https://${ref}.supabase.co`, anon_key: "x".repeat(40) };
+  try {
+    assert.throws(() => loadPublicTarget(write(hostedSpec), { env: {} }), /WTF_MOVE_HOSTED_TARGET=shared-public/);
+    assert.throws(() => loadPublicTarget(write(hostedSpec), { env: { WTF_MOVE_HOSTED_TARGET: "shared-public" } }), /--confirm-target shared-public/);
+    assert.equal(loadPublicTarget(write(hostedSpec), { env: { WTF_MOVE_HOSTED_TARGET: "shared-public" }, confirm: "shared-public" }).remote, true);
+    assert.throws(() => loadPublicTarget(write({ ...hostedSpec, service_key_file: "/x" }), { env: { WTF_MOVE_HOSTED_TARGET: "shared-public" }, confirm: "shared-public" }), /must not carry secrets/);
+    assert.throws(() => loadPublicTarget(write({ ...hostedSpec, storage_origin: "https://zzzzzzzzzzzzzzzzzzzz.supabase.co" }), { env: { WTF_MOVE_HOSTED_TARGET: "shared-public" }, confirm: "shared-public" }), /project_ref/);
+    assert.throws(() => loadPublicTarget(write({ ...hostedSpec, role: "destination" })), /needs a public target/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

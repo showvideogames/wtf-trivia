@@ -1,5 +1,5 @@
 {
-  "format": "wtf-release-package/1",
+  "format": "wtf-release-package/2",
   "version": "wtf-release-r0001",
   "schema": "wtf",
   "policies": [
@@ -12,16 +12,39 @@
     "wtf_release_games_admin_delete"
   ],
   "non_app_schemas_checked_by_preview": 21,
+  "anon_execute": [
+    "is_wtf_admin",
+    "ping",
+    "set_updated_at",
+    "wtf_slugify",
+    "wtf_uid"
+  ],
+  "authenticated_execute": [
+    "complete_my_game",
+    "delete_my_account",
+    "ensure_account",
+    "import_device_history",
+    "is_wtf_admin",
+    "my_account",
+    "my_reconciled_player_stats",
+    "ping",
+    "set_puzzle_favorite",
+    "set_updated_at",
+    "wtf_beta_editing",
+    "wtf_puzzle_has_plays",
+    "wtf_slugify",
+    "wtf_uid"
+  ],
   "files": [
     {
       "path": "R0001_wtf_release_schema.down.sql",
-      "size": 4965,
-      "sha256": "b345ca81d62c2b0bbe3a76a27936eb30f1acfccac1acb4dcd5f9e898502a15a9"
+      "size": 16690,
+      "sha256": "fbbdb597aa55af4a8f899a9ea163f22888ea08741fc26f10dde21f38eae17655"
     },
     {
       "path": "R0001_wtf_release_schema.sql",
-      "size": 48269,
-      "sha256": "d0db97e3c717ba2324dabfc38f639e23d1e9a24cd936316a99b4f8060976cec4"
+      "size": 56794,
+      "sha256": "b92084bfa84c18543ca0ae2ed5eb2bafa55495d39bd855a97bb5154414052e6f"
     }
   ]
 }
