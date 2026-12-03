@@ -174,3 +174,20 @@ test("the candidate isolates WTF from other games' account handling and holds it
   assert.match(fn, /_correct := _choice = \(_g\.questions->_i->>'correctCategory'\)/);
   assert.ok(!/->>'correct'/.test(fn.slice(0, fn.indexOf("$$;"))), "the device's 'correct' is never read");
 });
+
+test("synthetic preview package: pinned bytes, one bounded transaction per file, nothing outside wtf, no code", async () => {
+  const { build } = await import("../../tools/staging-move/preview.mjs");
+  const { packageFiles, METADATA_FINGERPRINT_SQL, PREVIEW_POLICIES, sampleRows } = await import("../../tools/staging-move/preview-package.mjs");
+  assert.equal(build({ check: true }).written, 0);
+  for (const [rel, bytes] of packageFiles()) {
+    if (!rel.endsWith(".sql")) continue;
+    const sql = bytes.toString("utf8");
+    const body = sql.split(METADATA_FINGERPRINT_SQL).join("");
+    assert.doesNotMatch(body, /\bauth\.|\bstorage\./i, rel);
+    assert.doesNotMatch(body, /\bcreate\s+(or\s+replace\s+)?function\b|\bcreate\s+trigger\b/i, rel);
+    assert.match(sql, /^begin;\nset local lock_timeout = '3s';\nset local statement_timeout = '30s';\nset local idle_in_transaction_session_timeout = '60s';/m, rel);
+    assert.equal(sql.split("commit; -- wtf-preview:end").length, 2, rel);
+    for (const m of body.matchAll(/create policy (\w+)/gi)) assert.ok(PREVIEW_POLICIES.includes(m[1]), m[1]);
+  }
+  assert.ok(sampleRows().every((r) => /^pv-\d{4}$/.test(r.id) && r.theme_title.startsWith("PREVIEW SAMPLE:")));
+});

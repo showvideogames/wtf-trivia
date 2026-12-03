@@ -153,7 +153,10 @@ export class PgTarget {
     try {
       return execFileSync("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-At"], { input: script, encoding: "utf8", env: this.env, maxBuffer: 512 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] }).trim();
     } catch (e) {
-      const msg = this.redact(e.stderr || e.message).trim().split("\n").filter((l) => !/^\s*$/.test(l)).slice(-3).join(" | ");
+      const lines = this.redact(e.stderr || e.message).trim().split("\n").filter((l) => !/^\s*$/.test(l));
+      // The server's ERROR line first (the reason), then the last lines of context.
+      const first = lines.find((l) => /\b(ERROR|FATAL):/.test(l));
+      const msg = [...new Set([first, ...lines.slice(-2)].filter(Boolean))].join(" | ");
       throw new Error(`[${this.label}] ${msg}`);
     }
   }

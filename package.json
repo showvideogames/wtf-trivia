@@ -19,7 +19,8 @@
     "hosted": "node tools/hosted.mjs",
     "test:db:completion": "node --test --test-concurrency=1 tests/db/atomic-completion.test.mjs",
     "test:staging-move": "node --test --test-concurrency=1 tests/staging-move/unit.test.mjs tests/staging-move/rehearsal.test.mjs",
-    "test:staging-move:unit": "node --test tests/staging-move/unit.test.mjs"
+    "test:staging-move:unit": "node --test tests/staging-move/unit.test.mjs",
+    "test:staging-move:preview": "node --test --test-concurrency=1 tests/staging-move/preview.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.103.3",

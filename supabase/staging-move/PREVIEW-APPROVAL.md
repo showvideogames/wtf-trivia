@@ -1,5 +1,11 @@
 # Preview-only approval scope: WTF on the shared project, without anonymous sign-ins
 
+> **Superseded for the approved SYNTHETIC preview:** use the corrective package and procedure in
+> [`preview/README.md`](preview/README.md). It covers schema `wtf` only, fixture rows only, the bucket
+> via the Storage API, bounded single-transaction SQL and catalog-only checks. The stock installer and the
+> real-content import below are **not** part of the synthetic preview. They remain for a later,
+> separately approved real move after the defensive review's findings are resolved.
+
 **What this approves:** one Vercel **preview** of WTF reading WTF's own `wtf` schema in the shared studio
 project.
 - **Guests are device guests:** no anonymous sign-ins, so the project-wide auth setting stays as it is.

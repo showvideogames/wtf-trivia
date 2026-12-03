@@ -1,0 +1,224 @@
+{
+  "format": "wtf-preview-package/1",
+  "scope": "SYNTHETIC protected preview only: newly invented sample fixtures; no real puzzle data",
+  "schema_version": "wtf-preview-0001",
+  "content_version": "wtf-preview-0002-content",
+  "bucket": {
+    "id": "wtf-images",
+    "public": true,
+    "created_by": "Storage API (POST /storage/v1/bucket) or the dashboard; never SQL"
+  },
+  "origin_placeholder": "__WTF_STORAGE_ORIGIN__",
+  "fixtures": {
+    "ids": [
+      "pv-0001",
+      "pv-0002",
+      "pv-0003",
+      "pv-0004",
+      "pv-0005",
+      "pv-0006",
+      "pv-0007",
+      "pv-0008",
+      "pv-0009",
+      "pv-0010"
+    ],
+    "published": [
+      "pv-0001",
+      "pv-0002",
+      "pv-0003",
+      "pv-0004",
+      "pv-0005",
+      "pv-0006",
+      "pv-0007",
+      "pv-0008"
+    ],
+    "hidden": [
+      "pv-0009",
+      "pv-0010"
+    ]
+  },
+  "objects": [
+    {
+      "name": "pv/poster-0001.svg",
+      "size": 203,
+      "sha256": "5eeb5cfd838ca167664b361bf27b850be008b5933a48418dc8e49ed6bb4f468d",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/cat-a-0001.svg",
+      "size": 199,
+      "sha256": "d6f2964b6d1ba380714ab1d32851baedc7f5ca87d1caaf1e72b232c0ad78ee38",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/cat-b-0001.svg",
+      "size": 199,
+      "sha256": "d3e31fe9464ef22e0dc7cd20d9ffa4b7b4b008297ef277d9490c861c2969b484",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/wide-0003.png",
+      "size": 74,
+      "sha256": "7d397bef7c194484addc7db5932775a6acb3fbb37dd842a6be359dc856b079a4",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/silhouette-0003.png",
+      "size": 74,
+      "sha256": "d1bfa197cb7e8446833d6d2343be5252ce583bfef824dd71d07ba4fb5ad7687e",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/prompt-0004-q1.png",
+      "size": 74,
+      "sha256": "dab73a57c01c61d3a42e6221fc78a3a8174fe6821f445517f5c4dab9dc2c86d5",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/prompt-0004-q2.png",
+      "size": 74,
+      "sha256": "29b874e4929dc0c87bc6df5ffae088f77f41208b38d26632c06a38e7100bb25b",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/reveal-0004-q1.png",
+      "size": 74,
+      "sha256": "0e2d5b0cfa9b040d174462a30b4a1d24864e2dbf6d6ee36bc3216e6e9f3c825a",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/dormant-0005.png",
+      "size": 74,
+      "sha256": "36a6b56553d10736d8902583e2c33a5f7ecf7428a2db12b0a007f693c43ff434",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/poster-0006.svg",
+      "size": 200,
+      "sha256": "f074a3f963a0a72926c7a56fa7228da3af991971b6f165541c181ff57f6f5850",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/wide-0006.png",
+      "size": 74,
+      "sha256": "90d2cd5fc8c79f435f2577741a8f80dd7e504c944754aa52f6c4b2ecd76d2773",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/cat-a-0006.svg",
+      "size": 201,
+      "sha256": "95e7a54ecf5c686f1f21605f274f3be63dcba823f46cc47428b26402e175bb90",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/cat-b-0006.svg",
+      "size": 203,
+      "sha256": "ed113045540747db39a32076e0a7cd85f0c29c7f30ab507b912ee54d4dec0c0c",
+      "content_type": "image/svg+xml"
+    },
+    {
+      "name": "pv/reveal-0006-q1.png",
+      "size": 74,
+      "sha256": "91c4949ff88071753ec47d58b1f2f7c4a410bebbc58fb8cc7a5e775b7c7f0900",
+      "content_type": "image/png"
+    },
+    {
+      "name": "pv/silhouette-0007.png",
+      "size": 74,
+      "sha256": "5f6084919969a4200dc3cca956b3c342501c568fd005b540879006fa8ec57531",
+      "content_type": "image/png"
+    }
+  ],
+  "files": [
+    {
+      "path": "0001_wtf_preview_schema.down.sql",
+      "size": 5048,
+      "sha256": "b66f277a7b886640a8d0f9efa8f37363f90cefb1831fba27509aaeb8f1626e4d"
+    },
+    {
+      "path": "0001_wtf_preview_schema.sql",
+      "size": 8032,
+      "sha256": "d5d15a49f266b75b456455587c928dbfb122b0697cf1a927579a1d3f49fcf16b"
+    },
+    {
+      "path": "0002_wtf_preview_content.template.sql",
+      "size": 11861,
+      "sha256": "9dec0f9bd7a5ffb526a0d2f4035d3b69089a72958b2db2883132dbc378cee6bb"
+    },
+    {
+      "path": "assets/wtf-images/pv/cat-a-0001.svg",
+      "size": 199,
+      "sha256": "d6f2964b6d1ba380714ab1d32851baedc7f5ca87d1caaf1e72b232c0ad78ee38"
+    },
+    {
+      "path": "assets/wtf-images/pv/cat-a-0006.svg",
+      "size": 201,
+      "sha256": "95e7a54ecf5c686f1f21605f274f3be63dcba823f46cc47428b26402e175bb90"
+    },
+    {
+      "path": "assets/wtf-images/pv/cat-b-0001.svg",
+      "size": 199,
+      "sha256": "d3e31fe9464ef22e0dc7cd20d9ffa4b7b4b008297ef277d9490c861c2969b484"
+    },
+    {
+      "path": "assets/wtf-images/pv/cat-b-0006.svg",
+      "size": 203,
+      "sha256": "ed113045540747db39a32076e0a7cd85f0c29c7f30ab507b912ee54d4dec0c0c"
+    },
+    {
+      "path": "assets/wtf-images/pv/dormant-0005.png",
+      "size": 74,
+      "sha256": "36a6b56553d10736d8902583e2c33a5f7ecf7428a2db12b0a007f693c43ff434"
+    },
+    {
+      "path": "assets/wtf-images/pv/poster-0001.svg",
+      "size": 203,
+      "sha256": "5eeb5cfd838ca167664b361bf27b850be008b5933a48418dc8e49ed6bb4f468d"
+    },
+    {
+      "path": "assets/wtf-images/pv/poster-0006.svg",
+      "size": 200,
+      "sha256": "f074a3f963a0a72926c7a56fa7228da3af991971b6f165541c181ff57f6f5850"
+    },
+    {
+      "path": "assets/wtf-images/pv/prompt-0004-q1.png",
+      "size": 74,
+      "sha256": "dab73a57c01c61d3a42e6221fc78a3a8174fe6821f445517f5c4dab9dc2c86d5"
+    },
+    {
+      "path": "assets/wtf-images/pv/prompt-0004-q2.png",
+      "size": 74,
+      "sha256": "29b874e4929dc0c87bc6df5ffae088f77f41208b38d26632c06a38e7100bb25b"
+    },
+    {
+      "path": "assets/wtf-images/pv/reveal-0004-q1.png",
+      "size": 74,
+      "sha256": "0e2d5b0cfa9b040d174462a30b4a1d24864e2dbf6d6ee36bc3216e6e9f3c825a"
+    },
+    {
+      "path": "assets/wtf-images/pv/reveal-0006-q1.png",
+      "size": 74,
+      "sha256": "91c4949ff88071753ec47d58b1f2f7c4a410bebbc58fb8cc7a5e775b7c7f0900"
+    },
+    {
+      "path": "assets/wtf-images/pv/silhouette-0003.png",
+      "size": 74,
+      "sha256": "d1bfa197cb7e8446833d6d2343be5252ce583bfef824dd71d07ba4fb5ad7687e"
+    },
+    {
+      "path": "assets/wtf-images/pv/silhouette-0007.png",
+      "size": 74,
+      "sha256": "5f6084919969a4200dc3cca956b3c342501c568fd005b540879006fa8ec57531"
+    },
+    {
+      "path": "assets/wtf-images/pv/wide-0003.png",
+      "size": 74,
+      "sha256": "7d397bef7c194484addc7db5932775a6acb3fbb37dd842a6be359dc856b079a4"
+    },
+    {
+      "path": "assets/wtf-images/pv/wide-0006.png",
+      "size": 74,
+      "sha256": "90d2cd5fc8c79f435f2577741a8f80dd7e504c944754aa52f6c4b2ecd76d2773"
+    }
+  ]
+}

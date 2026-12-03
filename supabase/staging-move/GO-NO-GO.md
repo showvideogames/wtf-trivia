@@ -4,7 +4,10 @@
 > (`VITE_GUEST_MODE=device`), the WTF↔identity cascade is removed, and Delete account is held. The small,
 > preview-only scope to sign off is [`PREVIEW-APPROVAL.md`](PREVIEW-APPROVAL.md).
 
-**Decision today: NO-GO for any hosted step.** The tooling is ready and rehearsed on local fixtures; the
+> **Synthetic protected preview:** approved by the founder. Its package and exact procedure are in
+> [`preview/README.md`](preview/README.md). The stock installer stays blocked by the defensive review.
+
+**Decision today: NO-GO for any hosted step outside that synthetic preview.** The tooling is ready and rehearsed on local fixtures; the
 hosted run needs the approvals and decisions below. Nothing hosted has been read or changed.
 
 ## 1. Gates

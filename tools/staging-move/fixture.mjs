@@ -195,6 +195,21 @@ function secretFile(name, value) {
   return file;
 }
 
+const dbOf = (url) => { const u = new URL(url); return { host: u.hostname, port: Number(u.port), database: u.pathname.slice(1), user: decodeURIComponent(u.username), sslmode: "disable" }; };
+
+/** The destination target alone (the synthetic preview needs no source stack). */
+export function writeDestTarget() {
+  mkdirSync(TARGETS, { recursive: true, mode: 0o700 });
+  const dst = destStack();
+  const destination = {
+    role: "destination", label: "fixture-destination", db: dbOf(dst.dbUrl), password_file: secretFile("destination.password", decodeURIComponent(new URL(dst.dbUrl).password)),
+    storage_origin: dst.apiUrl, service_key_file: secretFile("destination.service-key", dst.serviceKey), anon_key: dst.anonKey,
+    expect_tables: ["public.accounts", "public.rainbow_scores", "cluevoyance.accounts"],
+  };
+  writeFileSync(path.join(TARGETS, "destination.json"), JSON.stringify(destination, null, 2) + "\n", { mode: 0o600 });
+  return path.join(TARGETS, "destination.json");
+}
+
 /** Target files for the two local stacks (local demo credentials, files 0600 under .runtime/). */
 export function writeTargets() {
   mkdirSync(TARGETS, { recursive: true, mode: 0o700 });
