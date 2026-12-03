@@ -1,5 +1,9 @@
 # WTF move to the shared studio project: go/no-go packet
 
+> **Update (device guests):** the preview no longer needs anonymous sign-ins. Option B in §4 is now built
+> (`VITE_GUEST_MODE=device`), the WTF↔identity cascade is removed, and Delete account is held. The small,
+> preview-only scope to sign off is [`PREVIEW-APPROVAL.md`](PREVIEW-APPROVAL.md).
+
 **Decision today: NO-GO for any hosted step.** The tooling is ready and rehearsed on local fixtures; the
 hosted run needs the approvals and decisions below. Nothing hosted has been read or changed.
 
@@ -27,14 +31,14 @@ hosted run needs the approvals and decisions below. Nothing hosted has been read
 
 **Destination (shared) project:**
 1. **SQL:** `supabase/staging-move/wtf_namespace.generated.sql`
-   (sha256 `19f73b842195870ffbf37d69c0081b40b68681ac4497fc1638d5cbb16c6b6595`), one transaction, through
-   `move.mjs install`. It creates schema `wtf` and inside it 11 tables, 35 functions, 18 policies and
+   (sha256 `2b8fa38618824caf75e598944a87c319a7ff42bf6088339875d340d6f79332aa`), one transaction, through
+   `move.mjs install`. It creates schema `wtf` and inside it 11 tables, 36 functions, 18 policies and
    8 triggers. Outside `wtf` it does only this:
    - one `storage.buckets` row, `wtf-images` (public);
    - four `storage.objects` policies named `wtf_images_read`, `wtf_images_admin_insert`,
      `wtf_images_admin_update`, `wtf_images_admin_delete`;
-   - foreign keys from `wtf.players`/`wtf.accounts` to `auth.users` (`on delete cascade`: a studio-level
-     deletion of an identity also removes its WTF rows).
+   - **no** foreign key to `auth.users`: the overlay drops the two cascades the migrations create, so
+     another game's deletion of the shared identity never deletes WTF rows (PREVIEW-APPROVAL.md).
 
    No change to `auth`, to `public`, or to any other game's object. No `auth` writes anywhere (asserted
    by the generator and unit tests).
@@ -80,8 +84,8 @@ games' policies may treat as "a signed-in player".
 
 | Option | Shared change | Trade-off |
 |---|---|---|
-| **A (recommended).** Turn anonymous sign-ins on only after `audit-shared-auth` is reviewed. Each other-game policy marked "ANY signed-in user" is accepted as harmless, or tightened by **its owner** (e.g. adding `not coalesce((auth.jwt()->>'is_anonymous')::boolean, false)`). | One project-wide toggle; other games change only by their owners' choice | Shared anonymous rate limit and monthly-active-user count (check the plan's limits) |
-| B. Keep anonymous sign-ins off. WTF guests become device-local or device-keyed (Rainbow-style rows via a WTF RPC), with server rows only after sign-in | None in auth | App and schema work in WTF; guests' crowd stats and handoff change shape. Not built here |
+| A. Turn anonymous sign-ins on only after `audit-shared-auth` is reviewed. Each other-game policy marked "ANY signed-in user" is accepted as harmless, or tightened by **its owner** (e.g. adding `not coalesce((auth.jwt()->>'is_anonymous')::boolean, false)`). | One project-wide toggle; other games change only by their owners' choice | Shared anonymous rate limit and monthly-active-user count (check the plan's limits) |
+| **B (built; recommended for the preview).** Keep anonymous sign-ins off. Device guests keep their progress in the browser; after a real sign-in, `wtf.import_device_history` adds it with server-side re-scoring | None in auth | Guests' finishes reach other players' crowd numbers only after they sign in and add them |
 | C. Don't move WTF | None | No slot freed |
 
 ## 5. Run order (each line a separate approval; hosted runs export `WTF_MOVE_HOSTED_TARGET=<label>` and pass `--confirm-target <label>`)

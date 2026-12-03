@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import {
-  addDestSentinels, destStack, loadSource, makeGuestClient, makePerson, resetDest, resetSource, signInPerson, sourceStack, writeTargets, ROOT, RUNTIME,
+  addDestSentinels, destStack, loadSource, makePerson, resetDest, resetSource, signInPerson, sourceStack, writeTargets, ROOT, RUNTIME,
 } from "../../tools/staging-move/fixture.mjs";
 import {
   checkDestination, cutoverCheck, diffSnapshots, downloadAssets, exportContent, install, isolationSnapshot, rebase, rollback, runImport, schemaObjectCount, undo,
@@ -243,6 +243,10 @@ test("GO: a fresh browser with the old storage blocked sees every image slot fro
   assert.deepEqual(report.failed_images, []);
   assert.equal(report.drafts_untouched, true);
   assert.equal(report.fresh_context, true);
+  // The device guest's journey: no anonymous sign-in, refresh, resume, Stats, sign-in and Add my progress.
+  assert.equal(report.anonymous_signin_requests, 0);
+  assert.deepEqual(report.journey_failures, []);
+  assert.ok(Object.values(report.guest).every((v) => v === true), JSON.stringify(report.guest));
   const covered = new Set(report.slots.map((s) => s.slot.replace(/ q\d+$/, "").replace(/ \(.*\)$/, "")));
   for (const slot of ["home poster", "wide artwork", "category A image", "category B image", "reveal", "Tomorrow silhouette", "archive wide art", "archive category A", "archived puzzle poster", "picture-quiz prompt"]) {
     assert.ok([...covered].some((c) => c.startsWith(slot)), slot);
@@ -301,18 +305,95 @@ test("links: puzzle, quiz and share previews resolve with the preserved ids and 
   assert.equal(share.headers["x-share-preview"], "result");
 });
 
-let guestA;
-test("guest: plays, finishes, favorites and sees only its own rows", async () => {
-  guestA = await makeGuestClient(D, "wtf");
-  const c = guestA.client;
-  assert.equal((await c.from("players").insert({ id: guestA.id, email: null, is_guest: true })).error, null);
-  assert.equal((await c.from("game_records").insert({ player_id: guestA.id, puzzle_id: "fx-001", game_date: "x", theme_title: "t", score: 0, total_questions: 3, answers: [], completed: false })).error, null);
-  const fin = await c.rpc("complete_my_game", { _puzzle_id: "fx-001", _answers: [{ correct: true }, { correct: true }, { correct: false }], _score: 2 });
-  assert.equal(fin.error, null);
-  assert.equal((await c.rpc("set_puzzle_favorite", { target_puzzle_id: "fx-001", favorite: true })).error, null);
-  const other = await makeGuestClient(D, "wtf");
-  assert.deepEqual((await other.client.from("game_records").select("id")).data, []);
-  assert.equal((await c.rpc("is_wtf_admin")).data, false);
+test("device guests: anonymous sign-ins are OFF on the shared project; the public key reads what the game needs and writes nothing", async () => {
+  const res = await createClient(D.apiUrl, D.anonKey, opts).auth.signInAnonymously();
+  assert.ok(res.error, "anonymous sign-ins must be off at the destination");
+  const w = anonWtf();
+  const games = await w.from("games").select("id,date,status").eq("status", "published");
+  assert.equal(games.error, null);
+  assert.ok(games.data.length >= 5);
+  assert.equal((await w.from("puzzle_stats").select("puzzle_id")).error, null);
+  assert.equal((await w.from("puzzle_favorite_counts").select("puzzle_id")).error, null);
+  // Nothing personal can be written or read with the public key alone.
+  assert.ok((await w.from("game_records").insert({ player_id: "00000000-0000-4000-8000-000000000001", puzzle_id: "fx-001", game_date: "x", theme_title: "t", score: 0, total_questions: 3, answers: [], completed: false })).error);
+  assert.ok((await w.rpc("import_device_history", { _records: [], _favorites: [] })).error);
+  assert.ok((await w.rpc("set_puzzle_favorite", { target_puzzle_id: "fx-001", favorite: true })).error);
+  assert.deepEqual((await w.from("game_records").select("id")).data ?? [], []);
+});
+
+let member;
+test("device handoff: only a WTF account may add progress; the server re-scores every answer and rejects the rest", async () => {
+  const p = await makePerson(D, { email: "device.member@example.test", globalId: "user_FIXTUREDEVICEMEMBER0000001" });
+  member = { p, client: await signInPerson(D, p, "wtf") };
+  const call = async (records, favorites = []) => {
+    const r = await member.client.rpc("import_device_history", { _records: records, _favorites: favorites });
+    assert.equal(r.error, null, r.error?.message);
+    return r.data[0];
+  };
+  // Signed in but not (yet) a WTF account: refused.
+  assert.equal((await call([])).outcome, "not_signed_in");
+  assert.equal((await member.client.rpc("ensure_account")).data[0].outcome, "ok");
+  // A published puzzle that opens the day after tomorrow: not released anywhere on Earth.
+  const later = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  psql(D.dbUrl, `insert into wtf.games (id, date, theme_title, category_a, category_b, status, questions) values ('fx-900', '${later}', 'FIXTURE: later', 'A', 'B', 'published', '[{"id":"q1","itemText":"x","correctCategory":"A"}]')`);
+  try {
+    // The device's own "correct" flags are ignored: every answer claims to be right.
+    const a = (choices, start = 0) => choices.map((c, i) => ({ questionIndex: start + i, chosenCategory: c, correct: true }));
+    const crowdBefore = Number(psql(D.dbUrl, "select coalesce((select total_finished from wtf.puzzle_stats where puzzle_id = 'fx-005'), 0)"));
+    const r = await call([
+      { puzzleId: "fx-001", answers: a(["A", "B", "A"]) },           // all right: 3 of 3
+      { puzzleId: "fx-005", answers: a(["A", "A", "A"]) },           // today's: only q2 is A → 1 of 3
+      { puzzleId: "fx-002", answers: a(["B"]) },                     // unfinished, 1 answered
+      { puzzleId: "fx-900", answers: a(["A"]) },                     // not released
+      { puzzleId: "fx-007", answers: a(["A"]) },                     // draft
+      { puzzleId: "fx-008", answers: a(["B"]) },                     // retired
+      { puzzleId: "fx-nope", answers: a(["A"]) },                    // unknown
+      { puzzleId: "fx-003", answers: a(["C"]) },                     // not a category
+      { puzzleId: "fx-004", answers: [{ questionIndex: 1, chosenCategory: "A" }, { questionIndex: 0, chosenCategory: "B" }] }, // out of order
+      { puzzleId: "fx-001", answers: a(["A", "B", "A"]) },           // the same puzzle twice
+      "not a record",
+    ], ["fx-001", "fx-007", "fx-nope", 5]);
+    assert.deepEqual({ ...r }, { outcome: "imported", plays_added: 3, plays_kept: 0, plays_rejected: 8, favorites_added: 1 });
+    const rec = (id) => psql(D.dbUrl, `select score || '|' || case when completed then 't' else 'f' end || '|' || (select string_agg((e->>'correct'), ',' order by ord) from jsonb_array_elements(answers) with ordinality x(e, ord)) from wtf.game_records where player_id = '${p.id}' and puzzle_id = '${id}'`);
+    assert.equal(rec("fx-001"), "3|t|true,true,true");
+    assert.equal(rec("fx-005"), "1|t|false,true,false", "re-scored from the puzzle, not from the device");
+    assert.equal(rec("fx-002"), "1|f|true");
+    assert.equal(count(D.dbUrl, "wtf.game_records", `player_id = '${p.id}'`), 3);
+    assert.equal(psql(D.dbUrl, `select total_played || '|' || total_correct || '|' || total_questions from wtf.player_stats where player_id = '${p.id}'`), "2|4|6");
+    assert.equal(Number(psql(D.dbUrl, "select total_finished from wtf.puzzle_stats where puzzle_id = 'fx-005'")), crowdBefore + 1, "counted once in the crowd");
+    assert.equal(count(D.dbUrl, "wtf.puzzle_favorites", `player_id = '${p.id}'`), 1);
+    // Repeating the import changes nothing.
+    const again = await call([{ puzzleId: "fx-001", answers: a(["A", "B", "A"]) }, { puzzleId: "fx-005", answers: a(["A", "A", "A"]) }, { puzzleId: "fx-002", answers: a(["B"]) }], ["fx-001"]);
+    assert.deepEqual({ ...again }, { outcome: "imported", plays_added: 0, plays_kept: 3, plays_rejected: 0, favorites_added: 0 });
+    // A better play replaces a worse one; a worse one never replaces a better one; too many answers are refused.
+    assert.equal((await call([{ puzzleId: "fx-005", answers: a(["B", "A", "B"]) }])).plays_added, 1);
+    assert.equal(rec("fx-005"), "3|t|true,true,true");
+    assert.equal((await call([{ puzzleId: "fx-005", answers: a(["A", "A", "A"]) }])).plays_kept, 1);
+    assert.equal((await call([{ puzzleId: "fx-004", answers: a(["A", "B", "A"]) }])).plays_rejected, 1);
+    assert.equal(Number(psql(D.dbUrl, "select total_finished from wtf.puzzle_stats where puzzle_id = 'fx-005'")), crowdBefore + 1);
+    // Oversized payloads are refused whole.
+    assert.equal((await call(Array.from({ length: 2001 }, () => ({})))).outcome, "invalid");
+  } finally {
+    psql(D.dbUrl, "delete from wtf.games where id = 'fx-900'");
+  }
+  for (const k of OTHERS) assert.equal(isolationSnapshot(dest)[k], iso0[k], k);
+});
+
+test("Delete account is held for the studio-wide review: the RPC refuses and deletes nothing", async () => {
+  const plays = count(D.dbUrl, "wtf.game_records", `player_id = '${member.p.id}'`);
+  const r = await member.client.rpc("delete_my_account");
+  assert.match(r.error?.message ?? "", /paused while studio-wide account handling is reviewed\. Nothing was deleted\./);
+  assert.equal(count(D.dbUrl, "wtf.game_records", `player_id = '${member.p.id}'`), plays);
+  assert.equal(count(D.dbUrl, "wtf.accounts", `user_id = '${member.p.id}'`), 1);
+  assert.equal(count(D.dbUrl, "auth.users", `id = '${member.p.id}'`), 1);
+  assert.equal(psql(D.dbUrl, "select enabled from wtf.wtf_flags where name = 'account_deletion'"), "f");
+  for (const k of OTHERS) assert.equal(isolationSnapshot(dest)[k], iso0[k], k);
+});
+
+test("isolation: no WTF table is tied to the shared identity's lifetime (catalog check; nothing is deleted)", () => {
+  assert.equal(count(D.dbUrl, "pg_constraint", "contype = 'f' and confrelid = 'auth.users'::regclass and connamespace = 'wtf'::regnamespace"), 0);
+  // WTF functions never write to auth (also asserted on the generated SQL by the unit tests).
+  assert.equal(count(D.dbUrl, "pg_proc p join pg_namespace n on n.oid = p.pronamespace", "n.nspname = 'wtf' and p.prokind = 'f' and pg_get_functiondef(p.oid) ~* '(delete\\s+from|update|insert\\s+into)\\s+auth\\.'"), 0);
 });
 
 test("member: a person who already plays Rainbow and Cluevoyance gets a WTF account without touching theirs", async () => {
@@ -323,7 +404,7 @@ test("member: a person who already plays Rainbow and Cluevoyance gets a WTF acco
   for (const k of OTHERS) assert.equal(isolationSnapshot(dest)[k], iso0[k], k);
 });
 
-test("Studio: an admin writes; members, guests and anon cannot; images follow the same gate", async () => {
+test("Studio: an admin writes; members and the public key cannot; images follow the same gate", async () => {
   const adminP = await makePerson(D, { email: "studio.admin@example.test", globalId: "user_FIXTURESTUDIOADMIN00000001" });
   const admin = await signInPerson(D, adminP, "wtf");
   assert.equal((await admin.rpc("ensure_account")).data[0].outcome, "ok");
@@ -333,7 +414,6 @@ test("Studio: an admin writes; members, guests and anon cannot; images follow th
   assert.equal((await admin.from("games").update({ theme_title: "FIXTURE: Studio probe, edited" }).eq("id", draft.id)).error, null);
   const member = await signInPerson(D, sentinels.shared, "wtf");
   assert.ok((await member.from("games").insert({ ...draft, id: "fx-member-probe" })).error);
-  assert.ok((await guestA.client.from("games").insert({ ...draft, id: "fx-guest-probe" })).error);
   assert.ok((await anonWtf().from("games").insert({ ...draft, id: "fx-anon-probe" })).error);
   const png = readFileSync(path.join(RUN, "assets/wtf-images/fx/wide-fjord.png"));
   const token = async (cl) => (await cl.auth.getSession()).data.session.access_token;
@@ -344,21 +424,6 @@ test("Studio: an admin writes; members, guests and anon cannot; images follow th
   await fetch(`${D.apiUrl}/storage/v1/object/wtf-images/studio/probe.png`, { method: "DELETE", headers: { apikey: D.anonKey, Authorization: `Bearer ${await token(admin)}` } });
   assert.equal((await admin.from("games").delete().eq("id", draft.id)).error, null);
   assert.deepEqual(verifyContent({ dest, dir: RUN }).failures, []);
-});
-
-test("guest → account and Delete account stay game-local: the shared auth user and other games' rows remain", async () => {
-  const guest = await makeGuestClient(D, "wtf");
-  await guest.client.from("players").insert({ id: guest.id, email: null, is_guest: true });
-  await guest.client.from("game_records").insert({ player_id: guest.id, puzzle_id: "fx-003", game_date: "x", theme_title: "t", score: 0, total_questions: 2, answers: [], completed: false });
-  await guest.client.rpc("complete_my_game", { _puzzle_id: "fx-003", _answers: [{ correct: true }, { correct: true }], _score: 2 });
-  const offer = await guest.client.rpc("offer_guest_history");
-  const member = await signInPerson(D, sentinels.shared, "wtf");
-  assert.equal((await member.rpc("import_guest_history", { _code: offer.data[0].code })).data[0].outcome, "imported");
-  assert.equal(count(D.dbUrl, "auth.users", `id = '${guest.id}'`), 1);
-  assert.equal((await member.rpc("delete_my_account")).data, true);
-  assert.equal(count(D.dbUrl, "wtf.accounts", `user_id = '${sentinels.shared.id}'`), 0);
-  assert.equal(count(D.dbUrl, "auth.users", `id = '${sentinels.shared.id}'`), 1);
-  for (const k of OTHERS) assert.equal(isolationSnapshot(dest)[k], iso0[k], k);
 });
 
 test("audit-shared-auth lists, read-only, what an anonymous WTF guest would also satisfy in other games", async () => {

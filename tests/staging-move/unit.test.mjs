@@ -158,3 +158,19 @@ test("the generated namespace: everything in wtf, no auth writes, namespaced sto
   assert.match(transformDump(minimal), /CREATE TABLE wtf\.games/);
   assert.throws(() => transformDump(minimal + "  update auth.users set email = null;\n"), /writes to the auth schema/);
 });
+
+test("the candidate isolates WTF from other games' account handling and holds its own deletion", () => {
+  const text = readFileSync(new URL("../../supabase/staging-move/wtf_namespace.generated.sql", import.meta.url), "utf8");
+  // Both identity foreign keys the migrations create are dropped again by the overlay, which runs after them.
+  for (const fk of ["players_id_fkey", "accounts_user_id_fkey"]) {
+    assert.ok(text.indexOf(`drop constraint if exists ${fk}`) > text.indexOf(`ADD CONSTRAINT ${fk}`), fk);
+  }
+  assert.match(text, /check \(name in \('beta_editing', 'account_deletion'\)\)/);
+  assert.match(text, /values \('account_deletion', false,/);
+  assert.match(text, /create or replace function wtf\.delete_my_account\(\)[\s\S]*?raise exception 'Deleting a WTF Trivia account is paused/);
+  assert.match(text, /revoke all on function wtf\.import_device_history\(jsonb, jsonb\) from public, anon, authenticated;\ngrant execute on function wtf\.import_device_history\(jsonb, jsonb\) to authenticated, service_role;/);
+  // The handoff re-scores from the puzzle and never reads the device's own verdict.
+  const fn = text.slice(text.indexOf("create or replace function wtf.import_device_history"));
+  assert.match(fn, /_correct := _choice = \(_g\.questions->_i->>'correctCategory'\)/);
+  assert.ok(!/->>'correct'/.test(fn.slice(0, fn.indexOf("$$;"))), "the device's 'correct' is never read");
+});

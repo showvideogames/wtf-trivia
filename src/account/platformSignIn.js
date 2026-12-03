@@ -59,10 +59,12 @@ export async function hubIsReachable(timeoutMs = 8000) {
  * the redirect is under way. `isGuest` says whether the current session is an
  * anonymous guest (then its history is offered for the handoff first).
  */
-export async function signInWithPlatform({ isGuest = true } = {}) {
+export async function signInWithPlatform({ isGuest = true, offerHandoff = isGuest } = {}) {
   if (!ACCOUNTS_ENABLED || !supabase) return HUB_UNAVAILABLE;
   if (!(await hubIsReachable())) return HUB_UNAVAILABLE;
-  if (isGuest) await offerGuestHandoff(); // best effort; never blocks the sign-in
+  // Device guests (src/game/guestMode.js) have no server rows to offer: their
+  // progress is on the device and is offered after the sign-in instead.
+  if (isGuest && offerHandoff) await offerGuestHandoff(); // best effort; never blocks the sign-in
   rememberReturnPath();
   const { error } = await supabase.auth.signInWithOAuth({
     provider: PLATFORM_PROVIDER,

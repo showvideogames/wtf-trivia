@@ -5,6 +5,9 @@ import { Fragment, useContext, useState, useEffect, useLayoutEffect, useRef, use
 // Every touch point in this file is marked "[accounts]".
 import { SUPABASE_URL as SB_URL, SUPABASE_KEY as SB_KEY, SUPABASE_CONFIGURED as SUPABASE_READY, ACCOUNTS_ENABLED, announceConfiguration } from "./game/config.js";
 import { SUPABASE_DB_SCHEMA, profileHeaders } from "./game/dbSchema.js";
+import { DEVICE_GUESTS } from "./game/guestMode.js";
+import { createDeviceProgress, isDevicePlayerId, withOwnResult } from "./account/deviceProgress.js";
+import { createDeviceHandoff } from "./account/deviceHandoff.js";
 import { authedFetch, supabase } from "./account/supabaseClient.js";
 import { checkAdminStatus, deleteMyAccount, ensureAccount, signInWithPlatform, signOutOfWtf } from "./account/platformSignIn.js";
 import { StorageUploadError, canWriteAs, classifyStorageFailure, copyFailureCode } from "./admin/adminAccess.js";
@@ -1679,6 +1682,20 @@ function useConfetti() {
 // LOCAL DEV ONLY: with no Supabase key, serve a demo puzzle so the UI can be
 // viewed offline. Vite strips this from production builds.
 const OFFLINE_PREVIEW = import.meta.env.DEV && !SUPABASE_READY;
+// [device guests] VITE_GUEST_MODE=device (src/game/guestMode.js): no anonymous
+// sign-in. A guest's own progress stays in this browser
+// (src/account/deviceProgress.js) until it signs in and adds it to its
+// account (src/account/deviceHandoff.js). Unset: today's anonymous guests.
+const DEVICE_MODE = DEVICE_GUESTS && SUPABASE_READY && !OFFLINE_PREVIEW;
+const deviceProgress = DEVICE_MODE ? createDeviceProgress() : null;
+const deviceHandoff = DEVICE_MODE ? createDeviceHandoff({ supabase, progress: deviceProgress }) : null;
+// Whether the player on screen is this browser's device guest. Set where the
+// player is resolved; favorites and their totals carry no player id.
+let devicePlayerActive = false;
+const onDevice = (playerId) => DEVICE_MODE && isDevicePlayerId(playerId);
+// The stand-in session of a device guest: no token, so every request is
+// signed with the public key, and the id never leaves this browser.
+function deviceSession(){ return { user: { id: deviceProgress.playerId(), is_anonymous: true, device: true }, access_token: null }; }
 announceConfiguration();
 const AUTH_TIMEOUT_MS = 8000;
 const APP_BOOT_TIMEOUT_MS = 14000;
@@ -1725,6 +1742,8 @@ async function authEnsureSession({recover=false}={}){
     clearSupabaseAuthCache();
   }
   if(existing?.user) return existing;
+  // [device guests] No anonymous sign-in: the guest is this browser.
+  if(DEVICE_MODE) return deviceSession();
   // [accounts] One guest for the whole browser. Boot, the auth-change handler,
   // a dev StrictMode double-mount AND every other open tab (a sign-out in one
   // tab reaches them all through the shared stored session) can ask for a
@@ -1752,7 +1771,7 @@ const guestSession = supabase ? createGuestSessionGuard({
 // message, or null when the browser is leaving for the sign-in page.
 async function authSignInWithPlatform(player){
   if(OFFLINE_PREVIEW || !supabase) return "Sign-in needs a configured Supabase project.";
-  return signInWithPlatform({isGuest: player?.isGuest !== false});
+  return signInWithPlatform({isGuest: player?.isGuest !== false, offerHandoff: !DEVICE_MODE});
 }
 // [accounts] LOCAL sign-out (this game, this browser; the shared session and
 // other games are untouched), then a brand-new anonymous guest for this browser.
@@ -2113,6 +2132,11 @@ async function dbDeleteGame(id){
 // `user` is only a hint for the caller; the stored session decides.
 async function dbGetOrCreatePlayer(user){
   if(OFFLINE_PREVIEW) return devCurrentPlayer();
+  if(DEVICE_MODE){
+    const live = await getAuthSession().catch(()=>null);
+    if(!live?.user || user?.device){ devicePlayerActive = true; return deviceProgress.player(); }
+    devicePlayerActive = false;
+  }
   if(!user && !supabase) return null;
   return ensurePlayerRow({
     getSession: async()=>{
@@ -2148,6 +2172,7 @@ function newRecordFor(game){
 }
 async function dbGetGameRecord(playerId, puzzleId){
   if(OFFLINE_PREVIEW) return devGetRecord(puzzleId);
+  if(onDevice(playerId)) return deviceProgress.record(puzzleId);
   try {
     const rows = await sbFetch(`/rest/v1/game_records?${puzzleFilter(playerId, puzzleId)}&select=*`);
     return rows?.length ? rowToRecord(rows[0]) : null;
@@ -2156,6 +2181,7 @@ async function dbGetGameRecord(playerId, puzzleId){
 // All of a player's plays, keyed by puzzle id (Archive).
 async function dbGetPlayerRecords(playerId){
   if(OFFLINE_PREVIEW) return devGetAllRecords();
+  if(onDevice(playerId)) return deviceProgress.records();
   try {
     const rows = await sbFetch(`/rest/v1/game_records?player_id=eq.${playerId}&select=*`);
     return Object.fromEntries((rows||[]).map(r=>[r.puzzle_id, rowToRecord(r)]));
@@ -2163,6 +2189,7 @@ async function dbGetPlayerRecords(playerId){
 }
 async function dbInitGameRecord(playerId, game){
   if(OFFLINE_PREVIEW) return devInitRecord(game);
+  if(onDevice(playerId)) return deviceProgress.initRecord(game);
   const existing = await dbGetGameRecord(playerId, game.id);
   if(existing) return existing;
   await sbFetch("/rest/v1/game_records?on_conflict=player_id,puzzle_id", {
@@ -2183,6 +2210,7 @@ async function dbInitGameRecord(playerId, game){
 async function dbRecordAnswer(playerId, puzzleId, answers, score){
   if(!answers.length) return false;
   if(OFFLINE_PREVIEW) return devRecordAnswer(puzzleId, answers, score);
+  if(onDevice(playerId)) return deviceProgress.recordAnswer(puzzleId, answers, score);
   const rows = await sbFetch(`/rest/v1/game_records?${puzzleFilter(playerId, puzzleId)}&${answerWriteFilter(answers)}`, {
     method:"PATCH",
     body: JSON.stringify({answers, score})
@@ -2195,6 +2223,7 @@ async function dbRecordAnswer(playerId, puzzleId, answers, score){
 // read after this resolves already count the game (see crowdStats.js).
 async function dbCompleteGame(playerId, puzzleId, answers, score, totalQuestions, request=sbFetch){
   if(OFFLINE_PREVIEW) return devCompleteGame(puzzleId, answers, score, totalQuestions);
+  if(onDevice(playerId)){ deviceProgress.completeGame(puzzleId, answers, score, totalQuestions); return; }
   const rows = await request(`/rest/v1/game_records?${puzzleFilter(playerId, puzzleId)}`, {
     method:"PATCH",
     body: JSON.stringify({answers, score, completed:true, completed_at:new Date().toISOString()})
@@ -2205,13 +2234,15 @@ async function dbCompleteGame(playerId, puzzleId, answers, score, totalQuestions
 // The player's own streak/totals, updated after the finished game is saved.
 async function dbUpdatePlayerStatsForFinish(playerId, date, score, totalQuestions, answers, request=sbFetch){
   if(OFFLINE_PREVIEW) return; // devCompleteGame already updated them
+  if(onDevice(playerId)) return; // so did the device's completeGame
   await dbUpdateStats(playerId, date, score, totalQuestions, answers, request);
 }
 async function dbGetPuzzleCommunityStats(puzzleId, userScore){
   if(OFFLINE_PREVIEW) return devCommunityStats(puzzleId, userScore);
   try {
     const rows = await sbFetch(`/rest/v1/puzzle_stats?puzzle_id=eq.${encodeURIComponent(puzzleId)}&select=*`);
-    const stats = rows?.[0];
+    // A device guest's own finish isn't on the server yet: its Results count it here.
+    const stats = devicePlayerActive ? withOwnResult(rows?.[0], deviceProgress.record(puzzleId)) : rows?.[0];
     if(!stats){
       return {
         finishedPlayers: 0,
@@ -2262,6 +2293,7 @@ const FAVORITE_SAVE_TIMEOUT_MS = 10000;
 // This player's favorite puzzle ids (a Set). Throws when it can't tell.
 async function dbGetMyFavorites(playerId){
   if(OFFLINE_PREVIEW) return devGetFavorites();
+  if(onDevice(playerId)) return deviceProgress.favorites();
   const rows = await withTimeout(
     sbFetch(`/rest/v1/puzzle_favorites?player_id=eq.${playerId}&select=puzzle_id`),
     ARCHIVE_DATA_TIMEOUT_MS, "Favorites took too long to load."
@@ -2276,12 +2308,24 @@ async function dbGetFavoriteCounts(){
     sbFetch("/rest/v1/puzzle_favorite_counts?select=puzzle_id,favorite_count"),
     ARCHIVE_DATA_TIMEOUT_MS, "Favorite counts took too long to load."
   );
-  return Object.fromEntries((rows||[]).map(r=>[r.puzzle_id, Number(r.favorite_count)||0]));
+  const counts = Object.fromEntries((rows||[]).map(r=>[r.puzzle_id, Number(r.favorite_count)||0]));
+  // A device guest's own favorites aren't on the server yet: its totals count them here.
+  if(devicePlayerActive) for(const id of deviceProgress.favorites()) counts[id] = (counts[id]||0) + 1;
+  return counts;
 }
 // Adds or removes this player's favorite (adding twice or removing twice
 // changes nothing) and resolves to the puzzle's new total.
 async function dbSetFavorite(puzzleId, favorite){
   if(OFFLINE_PREVIEW) return devSetFavorite(puzzleId, favorite);
+  if(devicePlayerActive){
+    const on = deviceProgress.setFavorite(puzzleId, favorite);
+    let others = 0;
+    try{
+      const rows = await withTimeout(sbFetch(`/rest/v1/puzzle_favorite_counts?puzzle_id=eq.${encodeURIComponent(puzzleId)}&select=favorite_count`), FAVORITE_SAVE_TIMEOUT_MS, "Favorite total took too long.");
+      others = Number(rows?.[0]?.favorite_count)||0;
+    }catch{ /* the total shows this device's own favorite alone */ }
+    return others + (on?1:0);
+  }
   const total = await withTimeout(
     sbFetch("/rest/v1/rpc/set_puzzle_favorite", {
       method:"POST",
@@ -2308,6 +2352,7 @@ async function dbGetArchiveStats(){
 // ===== DB FUNCTIONS — STATS =====
 async function dbGetStats(playerId, request=sbFetch, strict=false){
   if(OFFLINE_PREVIEW) return devGetStats();
+  if(onDevice(playerId)) return deviceProgress.stats();
   try {
     const rows = await request(`/rest/v1/player_stats?player_id=eq.${playerId}&select=*`);
     if(!rows||!rows.length) return {currentStreak:0,longestStreak:0,lastPlayedDate:null,totalPlayed:0,totalCorrect:0,totalQuestions:0,bestCombo:0};
@@ -5420,7 +5465,7 @@ export default function WhatTheFudgeTrivia(){
   const [accountLoader] = useState(() => createAccountDataLoader({
     ensureSession: authEnsureSession, resolveAccount: authResolveAccount,
     getPlayer: dbGetOrCreatePlayer, resolveAdminStatus,
-    resolveHandoff: resolvePendingHandoff, loadGames: dbLoadGames,
+    resolveHandoff: DEVICE_MODE ? ()=>deviceHandoff.resolve() : resolvePendingHandoff, loadGames: dbLoadGames,
     getStats: dbGetStats, getRecord: dbGetGameRecord,
   }));
 
@@ -5704,7 +5749,7 @@ export default function WhatTheFudgeTrivia(){
   // [accounts] The guest handoff decision. Add: the guest's rows move onto the
   // account and everything is reloaded. Start fresh: nothing moves.
   const handleAddProgress = async() => {
-    const res = await importPendingHandoff();
+    const res = DEVICE_MODE ? await deviceHandoff.importProgress() : await importPendingHandoff();
     setHandoff(null);
     if(!res.ok){ showToast(res.message||"Couldn't add your progress."); return; }
     showToast("Your progress is on your account.");
@@ -5712,7 +5757,7 @@ export default function WhatTheFudgeTrivia(){
   };
   const handleStartFresh = async() => {
     setHandoff(null);
-    await declinePendingHandoff();
+    if(DEVICE_MODE) await deviceHandoff.decline(); else await declinePendingHandoff();
   };
 
   const handleSignOut = async() => {
@@ -5922,7 +5967,7 @@ export default function WhatTheFudgeTrivia(){
     setView("score");
     let request;
     try {
-      request = OFFLINE_PREVIEW ? sbFetch : await bindPlayerRequest({
+      request = (OFFLINE_PREVIEW || onDevice(player.id)) ? sbFetch : await bindPlayerRequest({
         playerId: player.id, getSession: getAuthSession, fetchWithToken: sbFetchWithToken,
       });
     } catch(e) {

@@ -98,7 +98,7 @@ async function main() {
   const rows = JSON.parse(dest.query(`select coalesce(jsonb_agg(to_jsonb(g) order by g.id), '[]'::jsonb)::text from wtf.games g`));
   const expect = expectedSlots(rows);
 
-  const env = { ...process.env, VITE_SUPABASE_URL: origin, VITE_SUPABASE_ANON_KEY: dest.spec.anon_key, VITE_SUPABASE_DB_SCHEMA: "wtf", VITE_ADMIN_PASSWORD: "fixture-studio-password", VITE_PLATFORM_DISCOVERY_URL: "" };
+  const env = { ...process.env, VITE_SUPABASE_URL: origin, VITE_SUPABASE_ANON_KEY: dest.spec.anon_key, VITE_SUPABASE_DB_SCHEMA: "wtf", VITE_ADMIN_PASSWORD: "fixture-studio-password", VITE_PLATFORM_DISCOVERY_URL: "", VITE_GUEST_MODE: "device" };
   execFileSync("npx", ["vite", "build", "--outDir", DIST, "--emptyOutDir"], { cwd: ROOT, env, stdio: ["ignore", "ignore", "inherit"] });
   try { await fetch(`http://127.0.0.1:${PORT}/`); throw new Error(`port ${PORT} is already in use; stop that server first`); }
   catch (e) { if (String(e.message).includes("already in use")) throw e; }
@@ -108,6 +108,10 @@ async function main() {
     format: "wtf-staging-move-browser/1", at: new Date().toISOString(), destination_origin: origin, blocked_origin: blocked, schema: "wtf", fresh_context: false,
     old_origin_requests: 0, old_origin_urls: [], slots: [], slots_missing: [], failed_images: [], dormant_requested: [], external_blocked_hosts: [],
     rest_calls: 0, rest_calls_without_profile: 0, drafts_untouched: false, pages: {},
+    // Device guests (VITE_GUEST_MODE=device): the journey a guest takes, then a sign-in.
+    guest_mode: "device", anonymous_signin_requests: 0,
+    guest: { resumed_after_refresh: false, finished_after_refresh: false, stats_on_device: false, handoff_prompt: false, handoff_added: false, server_matches_device: false, device_cleared: false },
+    journey_failures: [],
   };
   const loaded = new Map();
   const browser = await chromium.launch();
@@ -123,6 +127,8 @@ async function main() {
       const u = new URL(route.request().url());
       if (u.origin === blockedOrigin) { report.old_origin_requests++; report.old_origin_urls.push(u.pathname.slice(0, 120)); return route.abort("blockedbyclient"); }
       if (!LOCAL.test(u.hostname)) { report.external_blocked_hosts.push(u.hostname); return route.abort(); }
+      // An anonymous sign-in is POST /auth/v1/signup with no email: a device guest never makes one.
+      if (u.pathname === "/auth/v1/signup" && route.request().method() === "POST") report.anonymous_signin_requests++;
       if (u.pathname.startsWith("/rest/v1/")) {
         report.rest_calls++;
         const h = route.request().headers();
@@ -154,24 +160,47 @@ async function main() {
     await shot("archive-scrolled");
     // An archived puzzle's own page (its quiz link, where Archive's Play lands) shows its poster.
     for (const r of expect.posterPages) await go(`poster-${r.id}`, `/quiz/${r.slug}`);
-    // Today's puzzle, played to the score: category images and every reveal.
+    // Today's puzzle as a DEVICE guest: one answer, a refresh, resume, then to the score
+    // (category images and every reveal on the way).
+    const todayRow = rows.find((r) => r.id === expect.todayId);
+    const deviceRecord = async () => page.evaluate((id) => { try { return JSON.parse(localStorage.getItem("wtf-device-progress:v1") || "{}").records?.[id] ?? null; } catch { return null; } }, expect.todayId);
+    const answerUntil = async (stopAfterFirst) => {
+      for (let i = 0; i < 40; i++) {
+        await page.waitForTimeout(500);
+        const next = page.locator("button", { hasText: /next question|see my score/i });
+        const choice = page.locator("button").filter({ hasText: todayRow?.category_a ?? "" }).last();
+        if (await next.count()) {
+          const label = await next.first().innerText();
+          await shot(`today-${stopAfterFirst ? "first" : i}`);
+          await next.first().click({ force: true });
+          if (stopAfterFirst || /score/i.test(label)) return;
+        } else if (await choice.count()) {
+          await choice.click({ force: true });
+        }
+      }
+    };
     await go("home-again", "/");
     await page.getByText(/play today/i).first().click({ force: true });
-    for (let i = 0; i < 40; i++) {
-      await page.waitForTimeout(500);
-      const choice = page.locator("button.gp-choice, .gp-choices button, button").filter({ hasText: rows.find((r) => r.id === expect.todayId)?.category_a ?? "" }).last();
-      const next = page.locator("button", { hasText: /next question|see my score/i });
-      if (await next.count()) {
-        const label = await next.first().innerText();
-        await shot(`today-${i}`);
-        await next.first().click({ force: true });
-        if (/score/i.test(label)) break;
-      } else if (await choice.count()) {
-        await choice.click({ force: true });
-      }
-    }
+    await answerUntil(true);
+    await page.waitForTimeout(800);
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+    await shot("after-refresh-mid-game");
+    const resumeButton = page.locator("button").filter({ hasText: /keep going|continue|resume|play today/i }).first();
+    if (await resumeButton.count()) await resumeButton.click({ force: true });
+    await page.waitForTimeout(1000);
+    report.guest.resumed_after_refresh = (await page.locator("body").innerText()).includes(`2 / ${todayRow?.questions?.length ?? 0}`) && (await deviceRecord())?.answers?.length === 1;
+    await shot("resumed");
+    await answerUntil(false);
     await page.waitForTimeout(800);
     await go("home-finished", "/");
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+    const finished = await deviceRecord();
+    report.guest.finished_after_refresh = Boolean(finished?.completed) && /you got/i.test(await page.locator("body").innerText());
+    await shot("home-finished-after-refresh");
+    await go("stats", "/stats");
+    report.guest.stats_on_device = (await page.locator("body").innerText()).includes("All stored on this device.");
     // A picture quiz from its public link: the prompt pictures.
     if (expect.pictureSlug) {
       await go("picture-quiz", `/quiz/${expect.pictureSlug}`);
@@ -179,16 +208,38 @@ async function main() {
       await page.waitForTimeout(1500);
       await shot("picture-quiz-q1");
     }
-    // Studio with a made-up admin (local GoTrue password grant, as tests/db/helpers.mjs does).
+    // Sign-in, then "Bring your progress with you?" → Add my progress. The shared
+    // sign-in cannot be automated: a made-up member gets a session from the LOCAL
+    // GoTrue (password grant, as tests/db/helpers.mjs does) under supabase-js's key.
     const stamp = Date.now().toString(36).toUpperCase();
     const stack = { apiUrl: origin, anonKey: dest.spec.anon_key, serviceKey: dest.serviceKey, dbUrl: `postgresql://${dest.spec.db.user}:${encodeURIComponent(readFileSync(dest.spec.password_file, "utf8").trim())}@${dest.spec.db.host}:${dest.spec.db.port}/${dest.spec.db.database}` };
+    const authKey = `sb-${new URL(origin).hostname.split(".")[0]}-auth-token`;
+    const memberP = await makePerson(stack, { email: `browser.member.${stamp.toLowerCase()}@example.test`, globalId: `user_FIXTUREMEMBERB${stamp}`.padEnd(30, "0") });
+    const memberClient = await signInPerson(stack, memberP, "wtf");
+    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [authKey, JSON.stringify((await memberClient.auth.getSession()).data.session)]);
+    await go("signed-in", "/");
+    const add = page.locator("button", { hasText: "Add my progress" });
+    for (let i = 0; i < 20 && !(await add.count()); i++) await page.waitForTimeout(300);
+    report.guest.handoff_prompt = (await add.count()) > 0;
+    await shot("handoff-prompt");
+    if (report.guest.handoff_prompt) {
+      await add.first().click({ force: true });
+      await page.waitForTimeout(2000);
+      await shot("handoff-added");
+      const server = psql(stack.dbUrl, `select score || '|' || case when completed then 't' else 'f' end from wtf.game_records where player_id = '${memberP.id}' and puzzle_id = '${expect.todayId}'`);
+      report.guest.handoff_added = server !== "";
+      report.guest.server_matches_device = server === `${finished?.score}|t`;
+      report.guest_scores = { device: finished ? `${finished.score}|${finished.completed ? "t" : "f"}` : null, server };
+      report.guest.device_cleared = (await deviceRecord()) === null;
+    }
+    // Studio with a made-up admin (same local technique).
     const adminP = await makePerson(stack, { email: `browser.admin.${stamp.toLowerCase()}@example.test`, globalId: `user_FIXTUREBROWSER${stamp}`.padEnd(30, "0") });
     const adminClient = await signInPerson(stack, adminP, "wtf");
     const ensured = await adminClient.rpc("ensure_account");
     if (ensured.error || ensured.data?.[0]?.outcome !== "ok") throw new Error("ensure_account failed for the made-up admin");
     psql(stack.dbUrl, `insert into wtf.admins (user_id) values ('${adminP.id}') on conflict do nothing`);
     const session = (await adminClient.auth.getSession()).data.session;
-    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [`sb-${new URL(origin).hostname.split(".")[0]}-auth-token`, JSON.stringify(session)]);
+    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [authKey, JSON.stringify(session)]);
     await go("studio", "/admin");
     const pw = page.locator("input[type=password]");
     if (await pw.count()) { await pw.first().fill(env.VITE_ADMIN_PASSWORD); await pw.first().press("Enter"); await page.waitForTimeout(1500); await shot("studio-unlocked"); }
@@ -211,13 +262,15 @@ async function main() {
   report.dormant_requested = expect.dormant.filter((n) => loaded.has(n));
   if (report.studio_lists !== report.studio_rows) report.slots_missing.push(`studio lists ${report.studio_lists}/${report.studio_rows} quizzes`);
   if (report.rest_calls === 0 || report.rest_calls_without_profile) report.slots_missing.push("Data API calls without the wtf profile");
+  for (const [k, v] of Object.entries(report.guest)) if (v !== true) report.journey_failures.push(k);
+  if (report.anonymous_signin_requests) report.journey_failures.push(`${report.anonymous_signin_requests} anonymous sign-in request(s)`);
   report.failed_images = [...new Set(report.failed_images)];
   report.external_blocked_hosts = [...new Set(report.external_blocked_hosts)].sort();
   report.old_origin_urls = [...new Set(report.old_origin_urls)];
   mkdirSync(path.dirname(outFile), { recursive: true });
   writeFileSync(outFile, JSON.stringify(report, null, 2) + "\n");
-  const ok = report.fresh_context && report.old_origin_requests === 0 && !report.slots_missing.length && !report.failed_images.length && report.drafts_untouched;
-  console.log(JSON.stringify({ ok, slots: report.slots.map((s) => `${s.slot}:${s.status}`), old_origin_requests: report.old_origin_requests, failed_images: report.failed_images, slots_missing: report.slots_missing, drafts_untouched: report.drafts_untouched, external_blocked_hosts: report.external_blocked_hosts, dormant_requested: report.dormant_requested }, null, 1));
+  const ok = report.fresh_context && report.old_origin_requests === 0 && !report.slots_missing.length && !report.failed_images.length && report.drafts_untouched && !report.journey_failures.length;
+  console.log(JSON.stringify({ ok, slots: report.slots.map((s) => `${s.slot}:${s.status}`), old_origin_requests: report.old_origin_requests, failed_images: report.failed_images, slots_missing: report.slots_missing, drafts_untouched: report.drafts_untouched, guest: report.guest, anonymous_signin_requests: report.anonymous_signin_requests, journey_failures: report.journey_failures, external_blocked_hosts: report.external_blocked_hosts, dormant_requested: report.dormant_requested }, null, 1));
   if (!ok) process.exitCode = 2;
 }
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

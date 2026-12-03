@@ -4,6 +4,12 @@
 content or real person has been read or changed by this work. The decision packet is
 [`GO-NO-GO.md`](GO-NO-GO.md). Every hosted step in it needs the owner's separate approval.
 
+**Device guests (no anonymous sign-ins):** `VITE_GUEST_MODE=device` keeps a guest's progress in the browser
+and hands it to the account after a real sign-in, with server-side re-scoring
+(`src/account/deviceProgress.js`, `deviceHandoff.js`, `wtf.import_device_history`). The candidate also
+drops WTF's cascade from the shared identity and holds Delete account. Preview scope:
+[`PREVIEW-APPROVAL.md`](PREVIEW-APPROVAL.md).
+
 ## Why
 
 WTF Trivia occupies one of the studio's free Supabase project slots on its own. Moving it into the shared
@@ -140,7 +146,7 @@ Needs Docker. Both stacks are disposable and separate from the repo's dev stack 
 npm ci
 node tools/staging-move/fixture.mjs src-start      # SOURCE fixture (558xx): WTF's shape, Storage on
 node tools/staging-move/fixture.mjs dest-start     # DESTINATION fixture (557xx): shared auth + sentinels
-npm run test:staging-move                          # 14 unit + 20 rehearsal checks (about 4 minutes)
+npm run test:staging-move                          # 15 unit + 22 rehearsal checks (about 6 minutes)
 node tools/staging-move/fixture.mjs src-stop
 node tools/staging-move/fixture.mjs dest-stop
 ```
@@ -183,7 +189,12 @@ proving the source's content, personal rows and stored files never changed.
    exist breaks PostgREST for every game. Rollback leaves an empty `wtf` schema for this reason.
 5. **Anonymous sign-ins are project-wide.** A WTF guest is an anonymous auth user, i.e. role
    `authenticated`. `audit-shared-auth` lists every other-game policy such a guest would also satisfy
-   (the fixture's Rainbow leaderboard is the example). Alternatives are in GO-NO-GO.md.
+   (the fixture's Rainbow leaderboard is the example). Device guests avoid it entirely; the destination
+   fixture runs with anonymous sign-ins OFF.
+8. **Identity cascade.** Another game's deletion of the shared identity (Rainbow's current behaviour) would
+   have cascaded into WTF's rows. The candidate drops both foreign keys; WTF data of a removed identity is
+   removed only by the studio's separately reviewed procedure. WTF's own Delete account is held
+   (`wtf_flags.account_deletion`, off).
 6. **Personal history does not move:** at cutover every browser starts as a new guest. This is a product
    decision.
 7. **Pre-existing, unchanged:** `games` is readable by anyone, drafts included (`games_read_all`).

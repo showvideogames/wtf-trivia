@@ -659,8 +659,9 @@ export async function cutoverCheck({ dest, dir, browserReport = null }) {
     try { browser = readJson(browserReport); } catch { browser = null; }
   }
   const bOk = Boolean(browser) && browser.blocked_origin === run.manifest.source.storage_origin && browser.destination_origin === dest.storageOrigin
-    && browser.fresh_context === true && browser.old_origin_requests === 0 && browser.slots_missing?.length === 0 && browser.failed_images?.length === 0 && browser.drafts_untouched === true;
-  gate("fresh_browser_with_source_storage_blocked", bOk, browser ? { old_origin_requests: browser.old_origin_requests, slots_missing: browser.slots_missing, failed_images: browser.failed_images, drafts_untouched: browser.drafts_untouched } : "no browser report given");
+    && browser.fresh_context === true && browser.old_origin_requests === 0 && browser.slots_missing?.length === 0 && browser.failed_images?.length === 0 && browser.drafts_untouched === true
+    && browser.journey_failures?.length === 0 && browser.anonymous_signin_requests === 0;
+  gate("fresh_browser_with_source_storage_blocked", bOk, browser ? { old_origin_requests: browser.old_origin_requests, slots_missing: browser.slots_missing, failed_images: browser.failed_images, drafts_untouched: browser.drafts_untouched, journey_failures: browser.journey_failures, anonymous_signin_requests: browser.anonymous_signin_requests } : "no browser report given");
 
   const go = Object.values(gates).every((g) => g.ok);
   return { decision: go ? "GO" : "NO-GO", target: dest.label, gates };
