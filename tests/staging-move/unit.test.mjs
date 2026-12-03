@@ -180,7 +180,7 @@ test("synthetic preview package: pinned bytes, one bounded transaction per file,
   const { packageFiles, METADATA_FINGERPRINT_SQL, PREVIEW_POLICIES, sampleRows } = await import("../../tools/staging-move/preview-package.mjs");
   assert.equal(build({ check: true }).written, 0);
   for (const [rel, bytes] of packageFiles()) {
-    if (!rel.endsWith(".sql")) continue;
+    if (!rel.endsWith(".sql") || rel.startsWith("0003_")) continue; // the guest-only files; 0003 has its own checks
     const sql = bytes.toString("utf8");
     const body = sql.split(METADATA_FINGERPRINT_SQL).join("");
     assert.doesNotMatch(body, /\bauth\.|\bstorage\./i, rel);
@@ -190,4 +190,24 @@ test("synthetic preview package: pinned bytes, one bounded transaction per file,
     for (const m of body.matchAll(/create policy (\w+)/gi)) assert.ok(PREVIEW_POLICIES.includes(m[1]), m[1]);
   }
   assert.ok(sampleRows().every((r) => /^pv-\d{4}$/.test(r.id) && r.theme_title.startsWith("PREVIEW SAMPLE:")));
+});
+
+test("sign-in layer 0003: isolated-project guard, allow-listed candidate bodies, no auth FK, nothing can delete an account", async () => {
+  const { packageFiles, splitStatements, signinCandidateStatements, SIGNIN_FUNCTIONS, SIGNIN_TABLES } = await import("../../tools/staging-move/preview-package.mjs");
+  const sql = packageFiles().get("0003_wtf_signin_layer.sql").toString("utf8");
+  assert.match(sql, /also holds other applications'' tables/);
+  assert.match(sql, /^begin;\nset local lock_timeout = '3s';/m);
+  assert.doesNotMatch(sql, /REFERENCES auth\./i);
+  assert.doesNotMatch(sql.split("\n").filter((l) => !l.trimStart().startsWith("--")).join("\n"), /\bMAINTAIN\b/);
+  assert.doesNotMatch(sql, /\b(delete\s+from|update|insert\s+into|truncate)\s+(auth|storage)\./i);
+  assert.doesNotMatch(sql, /delete\s+from\s+(wtf\.)?(accounts|players|admins)\b/i);
+  assert.match(sql, /revoke execute on all functions in schema wtf from public;/);
+  assert.match(sql, /grant execute on function wtf\.import_device_history\(jsonb, jsonb\) to authenticated, service_role;/);
+  for (const f of SIGNIN_FUNCTIONS) assert.match(sql, new RegExp(`FUNCTION wtf\\.${f}\\(`, "i"), f);
+  for (const t of SIGNIN_TABLES) assert.match(sql, new RegExp(`CREATE TABLE wtf\\.${t} \\(`), t);
+  assert.doesNotMatch(sql, /guest_handoffs|offer_guest_history|import_guest_history|delete_local_account/);
+  // The extraction keeps the candidate's bodies byte-for-byte (apart from MAINTAIN).
+  const candidate = readFileSync(new URL("../../supabase/staging-move/wtf_namespace.generated.sql", import.meta.url), "utf8");
+  const original = new Set(splitStatements(candidate).map((s) => s.replace(/MAINTAIN,|,MAINTAIN/g, "")));
+  for (const st of signinCandidateStatements()) assert.ok(original.has(st), st.slice(0, 80));
 });

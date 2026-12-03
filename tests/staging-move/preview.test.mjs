@@ -46,7 +46,7 @@ test("package: committed bytes equal the generator and MANIFEST.json; the SQL to
   const manifest = readManifest();
   for (const f of manifest.files) assert.equal(sha256(readFileSync(path.join(ROOT, "supabase/staging-move/preview", f.path))), f.sha256, f.path);
   for (const [rel, bytes] of packageFiles()) {
-    if (!rel.endsWith(".sql")) continue;
+    if (!rel.endsWith(".sql") || rel.startsWith("0003_")) continue; // the guest-only files; 0003 has its own checks
     const sql = bytes.toString("utf8");
     const body = sql.split(METADATA_FINGERPRINT_SQL).join(""); // the catalog fingerprint reads pg_catalog only
     assert.doesNotMatch(body, /\bauth\.|\bstorage\./i, `${rel} names auth or storage`);

@@ -7,6 +7,9 @@
 > **Synthetic protected preview:** approved by the founder. Its package and exact procedure are in
 > [`preview/README.md`](preview/README.md). The stock installer stays blocked by the defensive review.
 
+> **Sign-in (member, Studio admin, guest handoff):** not isolatable in the shared project (evidence and the
+> isolated alternative: [`signin/README.md`](signin/README.md)); nothing was opened there.
+
 **Decision today: NO-GO for any hosted step outside that synthetic preview.** The tooling is ready and rehearsed on local fixtures; the
 hosted run needs the approvals and decisions below. Nothing hosted has been read or changed.
 

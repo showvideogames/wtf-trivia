@@ -5,10 +5,11 @@
  *
  *   build [--check]                                  (re)write the package; --check: committed bytes must match
  *   render  --origin https://<ref>.supabase.co --out FILE   ready-to-apply content SQL (sha256 printed)
- *   sql     --dest D.json --step schema|content|down --log DIR [--apply]
+ *   sql     --dest D.json --step schema|content|down|signin|signin-down --log DIR [--apply]
+ *           (signin / signin-down: ISOLATED auth project only; 0003 refuses a shared project)
  *   bucket  --dest D.json --log DIR [--apply]        create the public bucket through the Storage API
  *   upload  --dest D.json --log DIR [--apply]        the sample images, never overwriting
- *   verify  --dest D.json                            receipts, Data API exposure, image bytes
+ *   verify  --dest D.json [--layer signin]           receipts, Data API exposure, image bytes (signin: + the 0003 checks)
  *   cleanup-storage --dest D.json --log DIR [--apply]  delete ONLY the manifest's objects, then the empty bucket
  *
  * Every database step:
@@ -29,7 +30,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BUCKET, CONTENT_VERSION, END_MARKER, METADATA_FINGERPRINT_SQL, PREVIEW_DIR, SCHEMA_VERSION, manifestFor, packageFiles, renderContent,
+  BUCKET, CONTENT_VERSION, END_MARKER, METADATA_FINGERPRINT_SQL, PREVIEW_DIR, SCHEMA_VERSION, SIGNIN_FUNCTIONS, SIGNIN_STUB_FUNCTIONS, SIGNIN_TABLES, SIGNIN_VERSION, manifestFor, packageFiles, renderContent,
 } from "./preview-package.mjs";
 import { loadTargetFile } from "./target.mjs";
 import { checkDestination } from "./move.mjs";
@@ -38,7 +39,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const PKG = path.join(ROOT, PREVIEW_DIR);
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 const refuse = (m) => { throw new Error(`REFUSING: ${m}`); };
-const STEP_FILES = { schema: "0001_wtf_preview_schema.sql", down: "0001_wtf_preview_schema.down.sql", content: "0002_wtf_preview_content.template.sql" };
+const STEP_FILES = {
+  schema: "0001_wtf_preview_schema.sql", down: "0001_wtf_preview_schema.down.sql", content: "0002_wtf_preview_content.template.sql",
+  // ISOLATED auth project only (0003 refuses a project that holds other applications' tables).
+  signin: "0003_wtf_signin_layer.sql", "signin-down": "0003_wtf_signin_layer.down.sql",
+};
 
 // ---------------------------------------------------------------- package
 
@@ -98,7 +103,7 @@ const receipts = (dest) => {
 
 export function stepSql(step, dest) {
   const rel = STEP_FILES[step];
-  if (!rel) refuse("--step must be schema, content or down");
+  if (!rel) refuse("--step must be schema, content, down, signin or signin-down");
   const pinned = pinnedFile(rel).toString("utf8");
   if (step !== "content") return { rel, text: pinned, sha256: sha256(pinned) };
   const text = renderContent(pinned, dest.storageOrigin);
@@ -225,19 +230,26 @@ export async function cleanupStorage({ dest, logTo, apply }) {
 
 // ---------------------------------------------------------------- verify (read-only)
 
-export async function verify({ dest }) {
+export async function verify({ dest, layer = "guest" }) {
   checkDestination(dest);
   const manifest = readManifest();
   const failures = [];
   const got = receipts(dest).map((r) => r.version);
-  for (const v of [SCHEMA_VERSION, CONTENT_VERSION]) if (!got.includes(v)) failures.push(`receipt ${v} missing`);
+  const signin = layer === "signin";
+  for (const v of [SCHEMA_VERSION, CONTENT_VERSION, ...(signin ? [SIGNIN_VERSION] : [])]) if (!got.includes(v)) failures.push(`receipt ${v} missing`);
+  if (!signin && got.includes(SIGNIN_VERSION)) failures.push(`${SIGNIN_VERSION} is applied: verify with --layer signin`);
   const objects = JSON.parse(dest.query(`select jsonb_build_object(
       'tables', (select coalesce(jsonb_agg(relname order by relname), '[]'::jsonb) from pg_class where relnamespace = 'wtf'::regnamespace and relkind = 'r'),
       'functions', (select count(*) from pg_proc where pronamespace = 'wtf'::regnamespace),
       'policies', (select coalesce(jsonb_agg(policyname order by policyname), '[]'::jsonb) from pg_policies where schemaname = 'wtf'),
       'fks_leaving_wtf', (select count(*) from pg_constraint c join pg_class t on t.oid = c.confrelid where c.contype = 'f' and c.connamespace = 'wtf'::regnamespace and t.relnamespace <> 'wtf'::regnamespace),
+      'deletion_functions', (select count(*) from pg_proc where pronamespace = 'wtf'::regnamespace and prosrc ~* 'delete\\s+from\\s+(wtf\\.)?(accounts|players|admins)\\M|delete\\s+from\\s+auth\\.'),
       'rows', (select count(*) from wtf.games), 'non_fixture_rows', (select count(*) from wtf.games where id !~ '^pv-[0-9]{4}$'))::text`));
-  if (objects.functions !== 0) failures.push(`${objects.functions} function(s) in wtf`);
+  const wantFunctions = signin ? SIGNIN_FUNCTIONS.length + SIGNIN_STUB_FUNCTIONS.length : 0;
+  const wantTables = signin ? 4 + SIGNIN_TABLES.length : 4;
+  if (objects.functions !== wantFunctions) failures.push(`${objects.functions} function(s) in wtf, expected ${wantFunctions}`);
+  if (objects.tables.length !== wantTables) failures.push(`${objects.tables.length} table(s) in wtf, expected ${wantTables}`);
+  if (objects.deletion_functions !== 0) failures.push("a function can delete accounts, players, admins or auth rows");
   if (objects.fks_leaving_wtf !== 0) failures.push("a foreign key leaves schema wtf");
   if (objects.non_fixture_rows !== 0) failures.push("non-fixture rows present");
   if (objects.rows !== manifest.fixtures.ids.length) failures.push(`${objects.rows} rows, expected ${manifest.fixtures.ids.length}`);
@@ -255,6 +267,12 @@ export async function verify({ dest }) {
   if (write.ok) failures.push("the public key could write wtf.games");
   for (const t of ["puzzle_stats", "puzzle_favorite_counts"]) if (!(await api(`${t}?select=puzzle_id&limit=1`)).ok) failures.push(`${t} is not readable`);
   if ((await api("preview_install_receipt?select=version")).ok) failures.push("the receipt table is readable by the public");
+  if (signin) {
+    // The public key reaches no personal table and cannot call the account functions.
+    for (const t of ["players", "game_records", "player_stats", "puzzle_favorites", "accounts", "admins"]) if ((await api(`${t}?select=*&limit=1`)).ok) failures.push(`${t} is readable with the public key`);
+    if ((await api("rpc/import_device_history", { method: "POST", body: JSON.stringify({ _records: [], _favorites: [] }) })).ok) failures.push("import_device_history is callable with the public key");
+    if ((await api("rpc/ensure_account", { method: "POST", body: "{}" })).ok) failures.push("ensure_account is callable with the public key");
+  }
   for (const o of manifest.objects) {
     const r = await fetch(publicUrl(dest, o.name), { redirect: "error" });
     if (!r.ok) failures.push(`image ${o.name}: HTTP ${r.status}`);
@@ -284,7 +302,7 @@ async function main() {
     case "bucket": out = await bucket({ dest: dest(), logTo: arg("--log"), apply }); break;
     case "upload": out = await upload({ dest: dest(), logTo: arg("--log"), apply }); break;
     case "cleanup-storage": out = await cleanupStorage({ dest: dest(), logTo: arg("--log"), apply }); break;
-    case "verify": out = await verify({ dest: dest() }); if (!out.ok) process.exitCode = 2; break;
+    case "verify": out = await verify({ dest: dest(), layer: arg("--layer") ?? "guest" }); if (!out.ok) process.exitCode = 2; break;
     default: refuse("usage: preview.mjs build|render|sql|bucket|upload|cleanup-storage|verify (see the header)");
   }
   console.log(JSON.stringify(out, null, 1));

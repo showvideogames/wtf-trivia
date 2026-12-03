@@ -28,6 +28,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const RUNTIME = path.join(ROOT, ".runtime/staging-move");
 export const SRC_WORKDIR = path.join(RUNTIME, "src");
 export const DEST_WORKDIR = path.join(RUNTIME, "dest");
+export const ISO_WORKDIR = path.join(RUNTIME, "iso");
 export const TARGETS = path.join(RUNTIME, "targets");
 
 const EXCLUDED_SERVICES = "realtime,imgproxy,edge-runtime,logflare,vector,supavisor,studio";
@@ -46,6 +47,7 @@ function statusOf(workdir) {
 }
 export const sourceStack = () => statusOf(SRC_WORKDIR);
 export const destStack = () => statusOf(DEST_WORKDIR);
+export const isoStack = () => statusOf(ISO_WORKDIR);
 
 export function prepareSrcWorkdir() {
   const sb = path.join(SRC_WORKDIR, "supabase");
@@ -66,6 +68,19 @@ export function prepareDestWorkdir() {
   mkdirSync(path.join(sb, "migrations"), { recursive: true });
   copyFileSync(path.join(ROOT, "supabase/staging-move/dest-fixture/config.toml"), path.join(sb, "config.toml"));
   copyFileSync(path.join(ROOT, "supabase/staging-move/dest-fixture/studio_shared_fixture.sql"), path.join(sb, "migrations/0001_studio_shared_fixture.sql"));
+}
+
+/** The ISOLATED auth fixture: an auth project serving WTF alone (supabase/staging-move/isolated-fixture). */
+export function prepareIsoWorkdir() {
+  const sb = path.join(ISO_WORKDIR, "supabase");
+  rmSync(path.join(sb, "migrations"), { recursive: true, force: true });
+  mkdirSync(path.join(sb, "migrations"), { recursive: true });
+  copyFileSync(path.join(ROOT, "supabase/staging-move/isolated-fixture/config.toml"), path.join(sb, "config.toml"));
+  copyFileSync(path.join(ROOT, "supabase/staging-move/isolated-fixture/0000_wtf_placeholder.sql"), path.join(sb, "migrations/0000_wtf_placeholder.sql"));
+}
+export function resetIso() {
+  prepareIsoWorkdir();
+  supabaseCli(["db", "reset", "--workdir", ISO_WORKDIR], { quiet: true });
 }
 
 export function resetSource() {
@@ -210,6 +225,20 @@ export function writeDestTarget() {
   return path.join(TARGETS, "destination.json");
 }
 
+/** The ISOLATED auth fixture's target (an auth project serving WTF alone). */
+export function writeIsoTarget() {
+  mkdirSync(TARGETS, { recursive: true, mode: 0o700 });
+  const iso = isoStack();
+  const target = {
+    role: "destination", label: "fixture-isolated", db: dbOf(iso.dbUrl), password_file: secretFile("isolated.password", decodeURIComponent(new URL(iso.dbUrl).password)),
+    storage_origin: iso.apiUrl, service_key_file: secretFile("isolated.service-key", iso.serviceKey), anon_key: iso.anonKey,
+    // Proof of identity for an isolated project: Supabase's own Storage table (no other game here to name).
+    expect_tables: ["storage.objects"],
+  };
+  writeFileSync(path.join(TARGETS, "isolated.json"), JSON.stringify(target, null, 2) + "\n", { mode: 0o600 });
+  return path.join(TARGETS, "isolated.json");
+}
+
 /** Target files for the two local stacks (local demo credentials, files 0600 under .runtime/). */
 export function writeTargets() {
   mkdirSync(TARGETS, { recursive: true, mode: 0o700 });
@@ -239,6 +268,9 @@ async function main() {
     case "dest-reset": resetDest(); break;
     case "dest-stop": supabaseCli(["stop", "--workdir", DEST_WORKDIR]); break;
     case "dest-sentinels": await addDestSentinels(); console.log("sentinels added"); break;
+    case "iso-start": start(prepareIsoWorkdir, ISO_WORKDIR); break;
+    case "iso-reset": resetIso(); break;
+    case "iso-stop": supabaseCli(["stop", "--workdir", ISO_WORKDIR]); break;
     case "targets": console.log(JSON.stringify(writeTargets(), null, 1)); break;
     case "status": console.log(JSON.stringify({ source: sourceStack().apiUrl, destination: destStack().apiUrl })); break;
     default: throw new Error("usage: fixture.mjs src-start|src-reset|src-stop|src-load|dest-start|dest-reset|dest-stop|dest-sentinels|targets|status");

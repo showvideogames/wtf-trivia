@@ -3,6 +3,8 @@
   "scope": "SYNTHETIC protected preview only: newly invented sample fixtures; no real puzzle data",
   "schema_version": "wtf-preview-0001",
   "content_version": "wtf-preview-0002-content",
+  "signin_version": "wtf-signin-0003",
+  "signin_scope": "0003 runs only in an auth project that serves WTF alone (guard); never in the shared studio project",
   "bucket": {
     "id": "wtf-images",
     "public": true,
@@ -144,6 +146,16 @@
       "path": "0002_wtf_preview_content.template.sql",
       "size": 11861,
       "sha256": "9dec0f9bd7a5ffb526a0d2f4035d3b69089a72958b2db2883132dbc378cee6bb"
+    },
+    {
+      "path": "0003_wtf_signin_layer.down.sql",
+      "size": 6198,
+      "sha256": "67f0f90920306a0a2270b596977e42875607e2cc5431b009b5dc2fa2256cf80f"
+    },
+    {
+      "path": "0003_wtf_signin_layer.sql",
+      "size": 45731,
+      "sha256": "e947a232e3e8f375c907684145941034b0a70cd90d20780e37d87ff786daf477"
     },
     {
       "path": "assets/wtf-images/pv/cat-a-0001.svg",

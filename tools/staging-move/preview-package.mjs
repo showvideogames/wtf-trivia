@@ -362,6 +362,8 @@ export function packageFiles() {
     ["0001_wtf_preview_schema.sql", Buffer.from(schemaSql())],
     ["0001_wtf_preview_schema.down.sql", Buffer.from(downSql())],
     ["0002_wtf_preview_content.template.sql", Buffer.from(contentTemplateSql())],
+    ["0003_wtf_signin_layer.sql", Buffer.from(signinSql())],
+    ["0003_wtf_signin_layer.down.sql", Buffer.from(signinDownSql())],
   ]);
   for (const [name, bytes] of sampleAssets()) files.set(`assets/${BUCKET}/${name}`, bytes);
   return files;
@@ -375,6 +377,8 @@ export function manifestFor(files) {
     scope: "SYNTHETIC protected preview only: newly invented sample fixtures; no real puzzle data",
     schema_version: SCHEMA_VERSION,
     content_version: CONTENT_VERSION,
+    signin_version: SIGNIN_VERSION,
+    signin_scope: "0003 runs only in an auth project that serves WTF alone (guard); never in the shared studio project",
     bucket: { id: BUCKET, public: true, created_by: "Storage API (POST /storage/v1/bucket) or the dashboard; never SQL" },
     origin_placeholder: ORIGIN_PLACEHOLDER,
     fixtures: { ids: rows.map((r) => r.id), published: rows.filter((r) => r.status === "published").map((r) => r.id), hidden: rows.filter((r) => r.status !== "published").map((r) => r.id) },
@@ -389,4 +393,225 @@ export function renderContent(template, origin) {
   const out = template.split(ORIGIN_PLACEHOLDER).join(origin);
   if (out.includes(ORIGIN_PLACEHOLDER) || out.includes("__WTF_")) throw new Error("render left a placeholder");
   return out;
+}
+
+// ================================================================ 0003: the SIGN-IN layer (isolated auth project only)
+//
+// Adds what accounts, admins and Studio need on top of 0001/0002: players, plays,
+// counters, favorites, WTF accounts and admins, their functions and policies,
+// Studio's write policies, and the validated device handoff. Statement bodies are
+// taken VERBATIM from the reviewed candidate (wtf_namespace.generated.sql) through
+// explicit allow-lists. Never included: a foreign key to auth.users, any deletion
+// function, the anonymous-guest handoff, Storage or Auth DDL.
+//
+// It runs ONLY in an auth project that serves WTF alone: the guard refuses any
+// project holding another application's tables (catalog check), so it can never
+// open sign-in, identities or grants inside the shared studio project.
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import pathMod from "node:path";
+
+export const SIGNIN_VERSION = "wtf-signin-0003";
+const ROOT_DIR = pathMod.resolve(pathMod.dirname(fileURLToPath(import.meta.url)), "../..");
+export const SIGNIN_TABLES = Object.freeze(["players", "game_records", "player_stats", "puzzle_favorites", "accounts", "admins", "wtf_flags"]);
+export const SIGNIN_FUNCTIONS = Object.freeze([
+  "wtf_uid", "account_email", "ensure_account", "my_account", "ping", "is_wtf_admin", "best_combo", "recompute_player_stats",
+  "rebuild_puzzle_stats_for", "handle_completed_game_record", "game_records_assign_puzzle", "complete_my_game", "my_reconciled_player_stats",
+  "puzzle_favorites_count", "set_puzzle_favorite", "set_updated_at", "wtf_slugify", "games_quiz_slug", "games_played_question_lock",
+  "wtf_question_order_changed", "wtf_question_structure_changed", "wtf_puzzle_has_plays", "wtf_beta_editing_active", "wtf_beta_editing",
+  "import_device_history",
+]);
+export const SIGNIN_TRIGGERS = Object.freeze(["game_records_assign_puzzle", "game_records_completed_stats", "games_played_question_lock", "games_quiz_slug",
+  "games_set_updated_at", "player_stats_set_updated_at", "puzzle_favorites_count", "puzzle_stats_set_updated_at"]);
+/** Preview-only stubs (not from the candidate): Delete account is HELD and deletes nothing. */
+export const SIGNIN_STUB_FUNCTIONS = Object.freeze(["delete_my_account"]);
+export const SIGNIN_POLICIES = Object.freeze(["wtf_signin_games_admin_read", "wtf_signin_games_admin_insert", "wtf_signin_games_admin_update", "wtf_signin_games_admin_delete"]);
+const EXCLUDED_CONSTRAINTS = new Set(["accounts_user_id_fkey", "players_id_fkey"]);
+const NON_APP_SCHEMAS = ["wtf", "pg_catalog", "information_schema", "auth", "storage", "extensions", "graphql", "graphql_public", "realtime", "_realtime",
+  "supabase_functions", "supabase_migrations", "vault", "pgsodium", "pgsodium_masks", "net", "cron", "pgbouncer", "_analytics", "pgtle", "_supavisor"];
+
+/** Split SQL into statements, respecting quotes, dollar quotes and -- comments. */
+export function splitStatements(sql) {
+  const out = [];
+  let cur = "", i = 0, dollar = null, quote = false;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (dollar) {
+      if (sql.startsWith(dollar, i)) { cur += dollar; i += dollar.length; dollar = null; continue; }
+      cur += ch; i++; continue;
+    }
+    if (quote) { cur += ch; if (ch === "'") quote = sql[i + 1] === "'" ? (cur += "'", i++, true) : false; i++; continue; }
+    if (ch === "-" && sql[i + 1] === "-") { const nl = sql.indexOf("\n", i); i = nl < 0 ? sql.length : nl + 1; continue; }
+    if (ch === "'") { quote = true; cur += ch; i++; continue; }
+    if (ch === "$") { const m = /^\$[A-Za-z_]*\$/.exec(sql.slice(i)); if (m) { dollar = m[0]; cur += dollar; i += dollar.length; continue; } }
+    if (ch === ";") { if (cur.trim()) out.push(cur.trim() + ";"); cur = ""; i++; continue; }
+    cur += ch; i++;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** Which allow-listed object a candidate statement belongs to, or null. */
+function selectStatement(st) {
+  const s = st.replace(/\s+/g, " ");
+  let m;
+  if ((m = /^(?:CREATE|create or replace) FUNCTION wtf\.(\w+)\(/i.exec(s))) return SIGNIN_FUNCTIONS.includes(m[1]) ? `fn:${m[1]}` : null;
+  if ((m = /^CREATE TABLE wtf\.(\w+)/.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `table:${m[1]}` : null;
+  if ((m = /^ALTER TABLE (?:ONLY )?wtf\.(\w+)/.exec(s))) {
+    if (!SIGNIN_TABLES.includes(m[1])) return null;
+    const c = /ADD CONSTRAINT (\w+)/.exec(s);
+    if (c && EXCLUDED_CONSTRAINTS.has(c[1])) return null;
+    return `alter:${m[1]}`;
+  }
+  if ((m = /^CREATE (?:UNIQUE )?INDEX \w+ ON wtf\.(\w+)/.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `index:${m[1]}` : null;
+  if ((m = /^CREATE TRIGGER (\w+) /.exec(s))) return SIGNIN_TRIGGERS.includes(m[1]) ? `trigger:${m[1]}` : null;
+  if ((m = /^CREATE POLICY .* ON wtf\.(\w+) /.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `policy:${m[1]}` : null;
+  if ((m = /^COMMENT ON (?:TABLE|COLUMN) wtf\.(\w+)/.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `comment:${m[1]}` : null;
+  if ((m = /^COMMENT ON FUNCTION wtf\.(\w+)\(/.exec(s))) return SIGNIN_FUNCTIONS.includes(m[1]) ? `comment:${m[1]}` : null;
+  if ((m = /^(?:GRANT|REVOKE) .* ON TABLE wtf\.(\w+) /i.exec(s))) return SIGNIN_TABLES.includes(m[1]) ? `grant:${m[1]}` : null;
+  if ((m = /^(?:GRANT|REVOKE) .* ON FUNCTION wtf\.(\w+)\(/i.exec(s))) return SIGNIN_FUNCTIONS.includes(m[1]) ? `grant:${m[1]}` : null;
+  if ((m = /^(?:GRANT|REVOKE) .* ON SEQUENCE wtf\.(\w+) /i.exec(s))) return m[1] === "game_records_id_seq" ? "grant:seq" : null;
+  return null;
+}
+
+/** The allow-listed candidate statements, in candidate order. Throws if anything listed is missing. */
+export function signinCandidateStatements(candidateSql = readFileSync(pathMod.join(ROOT_DIR, "supabase/staging-move/wtf_namespace.generated.sql"), "utf8")) {
+  const picked = [];
+  const seen = new Set();
+  for (const st of splitStatements(candidateSql)) {
+    const k = selectStatement(st);
+    if (!k) continue;
+    // The overlay's later definitions replace the dump's (import_device_history only lives there).
+    if (k.startsWith("fn:") && seen.has(k)) { const at = picked.findIndex((p) => p.k === k); picked.splice(at, 1); }
+    seen.add(k);
+    // The one transformation: MAINTAIN is PostgreSQL 17-only; dropped so the grants also run on 15/16.
+    picked.push({ k, st: st.replace(/MAINTAIN,|,MAINTAIN/g, "") });
+  }
+  for (const f of SIGNIN_FUNCTIONS) if (!seen.has(`fn:${f}`)) throw new Error(`signin: candidate has no function ${f}`);
+  for (const t of SIGNIN_TABLES) if (!seen.has(`table:${t}`)) throw new Error(`signin: candidate has no table ${t}`);
+  for (const t of SIGNIN_TRIGGERS) if (!seen.has(`trigger:${t}`)) throw new Error(`signin: candidate has no trigger ${t}`);
+  const body = picked.map((p) => p.st).join("\n");
+  if (/REFERENCES auth\./i.test(body)) throw new Error("signin: a foreign key to auth slipped in");
+  if (/\b(delete\s+from|update|insert\s+into|truncate|alter\s+table|create\s+\w+\s+on)\s+(auth|storage)\./i.test(body)) throw new Error("signin: a write or DDL on auth/storage slipped in");
+  for (const m of body.matchAll(/\bwtf\.(\w+)\(/g)) {
+    if (!SIGNIN_FUNCTIONS.includes(m[1]) && !SIGNIN_TABLES.includes(m[1]) && m[1] !== "games") throw new Error(`signin: ${m[1]}() is called but not included`);
+  }
+  return picked.map((p) => p.st);
+}
+
+export function signinSql() {
+  const statements = signinCandidateStatements();
+  return `${header(`WTF SIGN-IN LAYER 0003 (${SIGNIN_VERSION}): accounts, admins, Studio, device handoff`, [
+    "ISOLATED AUTH PROJECT ONLY: refuses any project that holds another application's tables,",
+    "so it can never add sign-in, identities or grants to the shared studio project.",
+    `${statements.length} statements copied verbatim (allow-listed) from wtf_namespace.generated.sql`,
+    "(only change: the PostgreSQL 17-only MAINTAIN privilege is dropped from grant lists):",
+    `${SIGNIN_TABLES.length} tables, ${SIGNIN_FUNCTIONS.length} functions, ${SIGNIN_TRIGGERS.length} triggers, their policies and grants.`,
+    "Never: a foreign key to auth.users, a deletion function, the anonymous-guest handoff, Auth or Storage DDL.",
+    "Needs 0001 + 0002. One transaction, bounded locks, metadata self-check, receipt in the same transaction.",
+    "Undo: 0003_wtf_signin_layer.down.sql (0001/0002, the guest-only preview, stay).",
+  ])}
+${opening(SIGNIN_VERSION)}
+set local check_function_bodies = false;
+
+do $guard$
+declare
+  _other text;
+begin
+  select string_agg(n.nspname || '.' || c.relname, ', ' order by n.nspname, c.relname) into _other
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname <> all (array[${NON_APP_SCHEMAS.map(lit).join(", ")}]) and n.nspname !~ '^pg_';
+  if _other is not null then
+    raise exception '${SIGNIN_VERSION}: this project also holds other applications'' tables (%); the sign-in layer runs only in an auth project that serves WTF alone; nothing was changed', left(_other, 200);
+  end if;
+  if to_regclass('wtf.preview_install_receipt') is null then
+    raise exception '${SIGNIN_VERSION}: the ${SCHEMA_VERSION} preview schema is not installed; nothing was changed';
+  end if;
+  if not exists (select 1 from wtf.preview_install_receipt where version = '${SCHEMA_VERSION}')
+     or not exists (select 1 from wtf.preview_install_receipt where version = '${CONTENT_VERSION}') then
+    raise exception '${SIGNIN_VERSION}: needs ${SCHEMA_VERSION} and ${CONTENT_VERSION}; nothing was changed';
+  end if;
+  if exists (select 1 from wtf.preview_install_receipt where version = '${SIGNIN_VERSION}') or to_regclass('wtf.accounts') is not null then
+    raise exception '${SIGNIN_VERSION}: the sign-in layer is already present; nothing was changed';
+  end if;
+end
+$guard$;
+
+-- ---- verbatim from the reviewed candidate (allow-listed) ----
+${statements.join("\n\n")}
+
+-- ---- preview-specific ----
+-- No function runs for PUBLIC by default: only the explicit, reviewed role grants above apply.
+revoke execute on all functions in schema wtf from public;
+
+insert into wtf.wtf_flags (name, enabled, note)
+values ('beta_editing', false, 'Temporary beta override of the played question lock (0005). Off.');
+
+-- Delete account is HELD for the studio-wide review: this stub only refuses (the approved sentence) and deletes nothing.
+create function wtf.delete_my_account() returns boolean
+language plpgsql security invoker set search_path = '' as $$
+begin
+  raise exception 'Deleting a WTF Trivia account is paused while studio-wide account handling is reviewed. Nothing was deleted.' using errcode = 'P0001';
+end;
+$$;
+revoke all on function wtf.delete_my_account() from public, anon, authenticated;
+grant execute on function wtf.delete_my_account() to authenticated, service_role;
+
+-- Studio: admins read every fixture (drafts included) and write; everyone else keeps 0001's published-only read.
+create policy wtf_signin_games_admin_read on wtf.games for select to authenticated using (wtf.is_wtf_admin());
+create policy wtf_signin_games_admin_insert on wtf.games for insert to authenticated with check (wtf.is_wtf_admin());
+create policy wtf_signin_games_admin_update on wtf.games for update to authenticated using (wtf.is_wtf_admin()) with check (wtf.is_wtf_admin());
+create policy wtf_signin_games_admin_delete on wtf.games for delete to authenticated using (wtf.is_wtf_admin());
+grant insert, update, delete on wtf.games to authenticated;   -- RLS: admins only
+
+insert into wtf.preview_install_receipt (version, note)
+values ('${SIGNIN_VERSION}', '${SIGNIN_TABLES.length} tables, ${SIGNIN_FUNCTIONS.length} functions + held delete stub, ${SIGNIN_TRIGGERS.length} triggers; no auth FK, nothing can delete an account');
+
+${closing(SIGNIN_VERSION)}`;
+}
+
+export function signinDownSql() {
+  return `${header(`WTF SIGN-IN LAYER 0003 DOWN: remove the sign-in layer, keep the guest-only preview`, [
+    "Refuses unless the 0003 receipt is present. Drops exactly the 0003 objects and the synthetic",
+    "aggregates their plays produced; 0001/0002 (schema, fixtures) stay and verify again.",
+    "Auth users created by test sign-ins are NOT touched here (no auth DDL or DML): remove the",
+    "fixture users in the isolated project's Auth dashboard (or reset the local stack).",
+  ])}
+${opening(`${SIGNIN_VERSION} down`)}
+
+do $guard$
+begin
+  if to_regclass('wtf.preview_install_receipt') is null then
+    raise exception '${SIGNIN_VERSION} down: no preview receipts in schema wtf; nothing was changed';
+  end if;
+  if not exists (select 1 from wtf.preview_install_receipt where version = '${SIGNIN_VERSION}') then
+    raise exception '${SIGNIN_VERSION} down: no ${SIGNIN_VERSION} receipt; nothing was changed';
+  end if;
+  if exists (select 1 from wtf.games where id !~ '^pv-[0-9]{4}$') then
+    raise exception '${SIGNIN_VERSION} down: a non-fixture row is present; nothing was changed';
+  end if;
+end
+$guard$;
+
+${SIGNIN_POLICIES.map((p) => `drop policy ${p} on wtf.games;`).join("\n")}
+revoke insert, update, delete on wtf.games from authenticated;
+drop trigger games_played_question_lock on wtf.games;
+drop trigger games_quiz_slug on wtf.games;
+drop trigger games_set_updated_at on wtf.games;
+drop trigger puzzle_stats_set_updated_at on wtf.puzzle_stats;
+drop table wtf.puzzle_favorites;
+drop table wtf.player_stats;
+drop table wtf.game_records;
+drop table wtf.admins;
+drop table wtf.accounts;
+drop table wtf.players;
+drop table wtf.wtf_flags;
+${[...SIGNIN_FUNCTIONS, ...SIGNIN_STUB_FUNCTIONS].map((f) => `drop function wtf.${f};`).join("\n")}
+-- Synthetic community numbers produced by test plays (0001's tables hold nothing else).
+delete from wtf.puzzle_stats;
+delete from wtf.puzzle_favorite_counts;
+delete from wtf.preview_install_receipt where version = '${SIGNIN_VERSION}';
+
+${closing(`${SIGNIN_VERSION} down`)}`;
 }
