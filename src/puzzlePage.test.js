@@ -168,6 +168,21 @@ describe("loadPreviewGame", () => {
     expect(network.mock.calls[0][0]).toMatch(/^https:\/\/db\.test\/rest\/v1\/games\?/);
     expect(network.mock.calls[0][1].headers.apikey).toBe("pk");
   });
+
+  it("reads the default schema with no profile header (today's requests, unchanged)", async () => {
+    const network = fakeNetwork();
+    await loadPreviewGame("g-cage", { fetchImpl: network, env: { VITE_SUPABASE_URL: "https://db.test/", VITE_SUPABASE_ANON_KEY: "pk" } });
+    expect(network.mock.calls[0][1].headers).not.toHaveProperty("Accept-Profile");
+  });
+
+  it("names the game's schema in a shared studio project", async () => {
+    const network = fakeNetwork();
+    await loadPreviewGame("g-cage", { fetchImpl: network, env: { VITE_SUPABASE_URL: "https://db.test/", VITE_SUPABASE_ANON_KEY: "pk", SUPABASE_DB_SCHEMA: "wtf" } });
+    expect(network.mock.calls[0][1].headers["Accept-Profile"]).toBe("wtf");
+    const viaVite = fakeNetwork();
+    await loadPreviewGame("g-cage", { fetchImpl: viaVite, env: { VITE_SUPABASE_URL: "https://db.test/", VITE_SUPABASE_ANON_KEY: "pk", VITE_SUPABASE_DB_SCHEMA: "wtf" } });
+    expect(viaVite.mock.calls[0][1].headers["Accept-Profile"]).toBe("wtf");
+  });
 });
 
 // /quiz/<slug>: vercel.json rewrites it to /api/puzzle?slug=<slug>.

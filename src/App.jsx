@@ -4,6 +4,7 @@ import { Fragment, useContext, useState, useEffect, useLayoutEffect, useRef, use
 // is src/account/platformSignIn.js; the guest handoff is guestHandoff.js.
 // Every touch point in this file is marked "[accounts]".
 import { SUPABASE_URL as SB_URL, SUPABASE_KEY as SB_KEY, SUPABASE_CONFIGURED as SUPABASE_READY, ACCOUNTS_ENABLED, announceConfiguration } from "./game/config.js";
+import { SUPABASE_DB_SCHEMA, profileHeaders } from "./game/dbSchema.js";
 import { authedFetch, supabase } from "./account/supabaseClient.js";
 import { checkAdminStatus, deleteMyAccount, ensureAccount, signInWithPlatform, signOutOfWtf } from "./account/platformSignIn.js";
 import { StorageUploadError, canWriteAs, classifyStorageFailure, copyFailureCode } from "./admin/adminAccess.js";
@@ -1834,6 +1835,8 @@ async function sbFetchWithToken(accessToken, path, opts={}){
       "Authorization": `Bearer ${accessToken}`,
       "Content-Type": "application/json",
       "Prefer": "return=representation",
+      // The game's schema when it is not "public" (a shared studio project); nothing otherwise.
+      ...(path.startsWith("/rest/v1/") ? profileHeaders(SUPABASE_DB_SCHEMA, opts.method) : {}),
       ...(opts.headers||{})
     }
   });

@@ -7,12 +7,14 @@
 //                              (the old magic-link flow that needed URL detection is gone)
 //   storageKey                 the library's default for this project, spelled out
 //                              (src/game/config.js) so existing guest sessions survive
+//   db.schema                  "public" (the library's default) unless VITE_SUPABASE_DB_SCHEMA
+//                              names another (src/game/dbSchema.js)
 //
 // Requests renew an expired sign-in pass and retry once (renewingFetch.js), so
 // a device with a wrong clock never sees "JWT expired". authedFetch is the same
 // thing for the app's own requests (App.jsx sbFetchWithToken, image uploads).
 import { createClient } from "@supabase/supabase-js";
-import { SUPABASE_CONFIGURED, SUPABASE_KEY, SUPABASE_URL, authStorageKey } from "../game/config.js";
+import { SUPABASE_CONFIGURED, SUPABASE_DB_SCHEMA, SUPABASE_KEY, SUPABASE_URL, authStorageKey } from "../game/config.js";
 import { renewingFetch } from "./renewingFetch.js";
 
 export const AUTH_STORAGE_KEY = authStorageKey();
@@ -36,6 +38,7 @@ export const supabase = SUPABASE_CONFIGURED
         flowType: "pkce",
         detectSessionInUrl: false,
       },
+      db: { schema: SUPABASE_DB_SCHEMA },
       global: { fetch: authedFetch },
     })
   : null;
