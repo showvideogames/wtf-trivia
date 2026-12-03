@@ -43,6 +43,18 @@ create policy rainbow_scores_own on public.rainbow_scores for select to authenti
 revoke all on public.accounts, public.rainbow_scores from anon, authenticated;
 grant select on public.accounts, public.rainbow_scores to authenticated;
 
+-- A leaderboard any signed-in Rainbow player may read. Once anonymous sign-ins
+-- are on for the shared project, an anonymous WTF guest is "signed in" too:
+-- `move.mjs audit-shared-auth` lists policies like this one for the owning
+-- game to review (it does not exercise them).
+create table public.rainbow_leaderboard (puzzle_date text not null, top_score integer not null);
+comment on table public.rainbow_leaderboard is 'SENTINEL: Rainbow Categories leaderboard readable by any signed-in user (synthetic stand-in).';
+alter table public.rainbow_leaderboard enable row level security;
+create policy rainbow_leaderboard_signed_in on public.rainbow_leaderboard for select to authenticated using (true);
+revoke all on public.rainbow_leaderboard from anon, authenticated;
+grant select on public.rainbow_leaderboard to authenticated;
+insert into public.rainbow_leaderboard values ('2026-11-01', 9);
+
 create function public.ensure_account() returns text
 language sql security definer set search_path = '' as $$ select 'rainbow-sentinel'::text $$;
 create function public.delete_my_account() returns text

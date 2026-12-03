@@ -47,21 +47,40 @@ const svg = (label, colour) => Buffer.from(
 /** The synthetic wtf-images objects: name → bytes. One is deliberately unreferenced by content. */
 export function syntheticAssets() {
   return new Map([
+    // fx-001 (archive): poster and both category images
     ["fx/header-zorblax.svg", svg("FX-1", "#ffcc00")],
     ["fx/cat-a-zorblax.svg", svg("A", "#ff6699")],
     ["fx/cat-b-zorblax.svg", svg("B", "#33ccff")],
+    // fx-003 (archive): wide + silhouette, and a DORMANT prompt picture (Picture Quiz off)
     ["fx/wide-fjord.png", tinyPng(10, 120, 200)],
     ["fx/silhouette-fjord.png", tinyPng(20, 20, 20)],
+    ["fx/dormant-prompt.png", tinyPng(90, 90, 160)],
+    // fx-004 (picture quiz): prompt pictures and one reveal
     ["fx/picture/q1-teapot.png", tinyPng(200, 100, 50)],
     ["fx/picture/q2-kazoo.png", tinyPng(50, 200, 100)],
+    ["fx/picture/q1-reveal.png", tinyPng(210, 180, 40)],
+    // fx-005 (today): poster, wide, both category images, reveals
+    ["fx/today-poster.svg", svg("TODAY", "#ff9a3c")],
+    ["fx/today-wide.png", tinyPng(255, 154, 60)],
+    ["fx/today-a.svg", svg("PLAUS", "#2fd3c2")],
+    ["fx/today-b.svg", svg("IMPL", "#ff5c8a")],
+    ["fx/today-reveal-q1.png", tinyPng(120, 40, 200)],
+    ["fx/today-reveal-q3.png", tinyPng(40, 200, 120)],
+    // fx-006 (tomorrow): the Tomorrow teaser silhouette
+    ["fx/tomorrow-silhouette.png", tinyPng(5, 5, 5)],
     ["fx/orphan-unused.svg", svg("ORPHAN", "#999999")],
   ]);
 }
 
+/** Intentional references OUTSIDE our storage: must survive the move and the rebase byte-for-byte. */
+export const EXTERNAL_REVEAL = "https://images.example.org/fixture/external-reveal.png";
+export const EXTERNAL_ORIGINAL = "https://images.example.org/fixture/original-before-archiving.png";
+export const PROVENANCE_TEXT = "Via Example Commons (fixture credit)";
+
 /**
  * The synthetic games rows (all transferable columns). `today` is YYYY-MM-DD;
- * `origin` is the SOURCE stack's API origin, so image values look exactly like
- * Studio-uploaded ones (<origin>/storage/v1/object/public/wtf-images/<name>).
+ * `origin` is the SOURCE stack's storage origin, so image values look exactly
+ * like Studio-uploaded ones (<origin>/storage/v1/object/public/wtf-images/<name>).
  */
 export function syntheticGames(today, origin) {
   const img = (name) => `${origin}/storage/v1/object/public/wtf-images/${name}`;
@@ -83,16 +102,25 @@ export function syntheticGames(today, origin) {
       questions: [q("q1", "Tab\there", "B", { flavorCopy: "{\"json\":\"inside\"}" }), q("q2", "Null-ish \\u0000 text", "A")] },
     { ...base, id: "fx-003", slug: "fixture-wide-art", date: day(today, -3), status: "published", theme_title: "FIXTURE: Wide Art Day",
       category_a: "Wide", category_b: "Narrow", wide_image: img("fx/wide-fjord.png"), silhouette_image: img("fx/silhouette-fjord.png"),
-      questions: [q("q1", "Panorama of nothing", "A"), q("q2", "A sliver", "B")] },
+      // Picture Quiz is OFF, yet a prompt picture is kept (dormant): it must move and be rebased all the same.
+      questions: [q("q1", "Panorama of nothing", "A", { questionImage: img("fx/dormant-prompt.png"), questionImageAlt: "a made-up panorama" }), q("q2", "A sliver", "B")] },
     { ...base, id: "fx-004", slug: "fixture-picture-quiz", date: day(today, -1), status: "published", theme_title: "FIXTURE: Picture Quiz",
       category_a: "Kitchen", category_b: "Band", picture_quiz: true,
-      questions: [q("q1", "Teapot", "A", { questionImage: img("fx/picture/q1-teapot.png"), questionImageAlt: "a made-up teapot" }),
+      questions: [q("q1", "Teapot", "A", { questionImage: img("fx/picture/q1-teapot.png"), questionImageAlt: "a made-up teapot", imageUrl: img("fx/picture/q1-reveal.png"), imageAlt: "teapot reveal" }),
         q("q2", "Kazoo", "B", { questionImage: img("fx/picture/q2-kazoo.png"), questionImageAlt: "a made-up kazoo" })] },
     { ...base, id: "fx-005", slug: "fixture-today", date: today, status: "published", theme_title: "FIXTURE: Today's Made-Up Quiz",
       category_a: "Plausible", category_b: "Implausible", tags: ["fixture"],
-      questions: [q("q1", "A spoon that hums", "B"), q("q2", "A chair", "A"), q("q3", "Moon cheese", "B")] },
+      header_image: img("fx/today-poster.svg"), wide_image: img("fx/today-wide.png"),
+      category_a_image: img("fx/today-a.svg"), category_b_image: img("fx/today-b.svg"),
+      questions: [
+        q("q1", "A spoon that hums", "B", { imageUrl: img("fx/today-reveal-q1.png"), imageAlt: "a humming spoon" }),
+        // An intentional EXTERNAL reveal with its credit: never rewritten.
+        q("q2", "A chair", "A", { imageUrl: EXTERNAL_REVEAL, imageAlt: "a chair", imageSource: PROVENANCE_TEXT }),
+        // Archived from an outside link: the provenance (originalImageUrl, imageSource) is kept as it was.
+        q("q3", "Moon cheese", "B", { imageUrl: img("fx/today-reveal-q3.png"), imageAlt: "moon cheese", originalImageUrl: EXTERNAL_ORIGINAL, imageSource: PROVENANCE_TEXT }),
+      ] },
     { ...base, id: "fx-006", slug: "fixture-tomorrow-unreleased", date: day(today, 1), status: "published", theme_title: "FIXTURE: Tomorrow (unreleased stand-in)",
-      category_a: "Later", category_b: "Sooner", questions: [q("q1", "Not yet", "A")] },
+      category_a: "Later", category_b: "Sooner", silhouette_image: img("fx/tomorrow-silhouette.png"), questions: [q("q1", "Not yet", "A")] },
     { ...base, id: "fx-007", slug: null, date: "", status: "draft", theme_title: "FIXTURE: Draft without a date",
       category_a: "Draft A", category_b: "Draft B", questions: [] },
     { ...base, id: "fx-008", slug: "fixture-retired", date: day(today, -30), status: "retired", theme_title: "FIXTURE: Retired",

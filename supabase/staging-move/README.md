@@ -1,193 +1,192 @@
 # WTF staging move: WTF Trivia into the shared studio project
 
-**Status: candidate, rehearsed locally only.** Nothing here has been run against
-a hosted project, the live site or real content. Every tool refuses non-loopback
-addresses. Each hosted step below needs the owner's separate approval.
+**Status: hosted-ready candidate, rehearsed on local fixtures only.** No hosted project, live site, real
+content or real person has been read or changed by this work. The decision packet is
+[`GO-NO-GO.md`](GO-NO-GO.md). Every hosted step in it needs the owner's separate approval.
 
 ## Why
 
-WTF Trivia occupies one of the studio's free Supabase project slots on its own.
-Moving it into the studio's shared project (which already hosts Rainbow
-Categories and uses the same shared sign-in) would free that slot for studio
-staging. The slot is freed **only after** a verified cutover and a separate
-approval. The source project is **never deleted** as part of this work.
+WTF Trivia occupies one of the studio's free Supabase project slots on its own. Moving it into the shared
+studio project (which already hosts Rainbow Categories and the shared sign-in) frees that slot for studio
+staging. That happens only **after** a verified cutover and a separate approval. The source is never
+deleted by this work.
 
-## What moves, and what does not
+## What moves, and what never does
 
-| Moves (explicit allow-list) | Never moves |
+| Moves (explicit allow-lists) | Never moves |
 |---|---|
-| `games`: 25 columns (`tools/staging-move/lib.mjs` `GAMES_COLUMNS`), ids, slugs, dates, statuses, drafts, retired/archive rows, `created_at`/`updated_at` exactly | auth users, identities, sessions (beta email users included) |
-| `wtf-images` files listed in the bucket (sha256-checked) | `players`, `game_records`, `player_stats`, `puzzle_favorites` (personal scores and history) |
-| | `accounts`, `admins`, `guest_handoffs` |
-| | `puzzle_stats`, `puzzle_favorite_counts` (derived from personal plays; they are rebuilt from plays and start at zero) |
-| | `wtf_flags` (the destination install re-seeds it, switched off) |
+| `public.games`: the 25 columns in `GAMES_COLUMNS` (`tools/staging-move/lib.mjs`): ids, slugs, dates, statuses, drafts, retired/archive rows, questions with their answers, timestamps exactly | auth users, identities, sessions (beta email users included) |
+| The objects of the `wtf-images` bucket whose names pass `assetNameProblem` (images under safe paths) | players, plays, counters, favorites, accounts, admins, guest handoffs (personal scores and identifiers) |
+| | `puzzle_stats`, `puzzle_favorite_counts` (derived from personal plays; rebuilt from plays, start at zero) |
+| | `wtf_flags` (re-seeded off by the install) |
 
-If the source has a column the allow-list doesn't know, the export stops. A new
-column can never be dropped silently. The list includes `wide_image` and
-`silhouette_image`, which the hosted project got from the loose files
-`supabase/wide_artwork.sql` and `supabase/silhouette_artwork.sql`, not from a
-migration.
+If the source has a column the allow-list doesn't know, the export stops: a new column can never be
+dropped silently. At the destination, the import writes only `insert into wtf.games` (it never updates or
+deletes rows); the upload writes only new `wtf-images` objects (`x-upsert: false`); the rebase updates only
+the image fields.
+
+## Targets: explicit, fail-closed
+
+Every command names its target with a JSON file (`tools/staging-move/target.mjs` documents the format).
+There is no default target.
+
+- **Not on this machine = refused**, unless all of these hold:
+  - `WTF_MOVE_HOSTED_TARGET=<label>` is exported **and** `--confirm-target <label>` is passed;
+  - the target names its 20-letter `project_ref`, and its database host/user and storage origin
+    (`https://<ref>.supabase.co`) belong to that project;
+  - TLS is on (`sslmode` require/verify-ca/verify-full).
+- **Secrets** (`password_file`, `service_key_file`): absolute paths, mode 0600, outside git or under
+  `.runtime/`. They reach psql only through its environment (never argv) and are redacted from every error.
+  No command prints a credential, a title, a clue or an answer: counts and fingerprints only.
+- **The source is read-only twice over:** each export runs in **one** `REPEATABLE READ, READ ONLY`
+  transaction, proven with `current_setting('transaction_read_only')` before any query, and only
+  `SELECT`/`WITH` statements built by the tool are accepted. A source target may not carry a service key.
+  Images come from the source by unauthenticated `GET` on public URLs only: no redirects, size-capped,
+  each file checked against the listed size and ETag (MD5), then SHA-256'd.
+- **The destination is checked before any step.** It is refused when it has `public.games` (WTF's own
+  shape, i.e. the source), when it lacks the target's `expect_tables` (required for a hosted destination;
+  proof that it is the shared project), or when it shares a label, storage origin or project with the
+  export's source.
+- **Writes need `--apply`.** Without it, `install`/`import`/`assets-upload`/`rebase`/`undo`/`rollback` are
+  dry runs. Run directories must be new or empty (mode 0700, files 0600; inside the repository only under
+  `.runtime/`). Nothing is ever overwritten.
+
+## Commands (`node tools/staging-move/move.mjs …`)
+
+| Command | Side | What it does |
+|---|---|---|
+| `export --source S.json --out DIR` | source, read-only | `games.jsonl`, `storage-objects.jsonl`, `manifest.json` (column plan, per-row and table fingerprints incl. hosted.mjs-compatible `legacy_md5`, referenced images) |
+| `download-assets --source S.json --in DIR` | source, read-only GET | `assets/wtf-images/…` + `assets.json` (size, sha256 per file) |
+| `install --dest D.json --in DIR [--apply]` | destination | the `wtf` schema (`wtf_namespace.generated.sql`); other games fingerprinted before and after |
+| `import --dest D.json --in DIR [--apply]` | destination | the rows; repeatable; a differing existing row stops everything |
+| `assets-upload --dest D.json --in DIR [--apply]` | destination | the files; repeatable; a differing existing file stops everything |
+| `rebase --dest D.json --in DIR [--apply]` | destination | **mandatory before cutover**; see below |
+| `verify --dest D.json --in DIR` | destination | content (modulo the recorded rebase) and files, byte for byte |
+| `cutover-check --dest D.json --in DIR --browser-report R.json` | destination | **GO / NO-GO** (exit 0 / 2) |
+| `undo --dest D.json --in DIR --receipt F [--apply]` | destination | reverses one receipt; strictly last first |
+| `rollback --dest D.json [--apply] [--discard-destination-players]` | destination | removes everything WTF added; leaves an empty `wtf` schema |
+| `audit-shared-auth --dest D.json` | destination, read-only | other games' policies/grants an anonymous WTF guest would also satisfy |
+
+**Receipts.** Every applied write leaves `DIR/receipts/NNN-<op>.json`:
+- what it wrote: rows with their md5, files with their sha256, or the rows a rebase changed;
+- the destination's content fingerprint before and after;
+- its undo.
+
+`undo` reverses exactly that: deleted rows must still match, and deleted files must still match. Undo is
+strictly LIFO: an import can't be undone while a rebase is on top of it, and files can't be removed while
+content refers to them. An import whose puzzles have plays is not undone; that is `rollback`, with approval.
+
+## The rebase is mandatory
+
+Studio-uploaded images are stored as `<source>/storage/v1/object/public/wtf-images/<name>`. Until they are
+rewritten, the moved game would still load images from the source, and the source could never be
+repurposed. `rebase` rewrites only values that **start with** the source's storage prefix, in exactly the
+app's image fields (`src/admin/publishImages.js` `listPuzzleImages`; a unit test keeps the two lists equal):
+
+- `header_image` (home and archived-puzzle poster), `wide_image`, `silhouette_image` (Tomorrow teaser),
+  `category_a_image`, `category_b_image`;
+- `questions[].questionImage` (the prompt, **including dormant prompts kept while Picture Quiz is off**) and
+  `questions[].imageUrl` (the reveal).
+
+It never touches anything else:
+- **external references:** any value not under the source prefix, e.g. an intentional outside reveal image;
+- **provenance:** `questions[].originalImageUrl`, `imageSource`;
+- **any other text.**
+
+Inside the same transaction, it proves that undoing the rewrite reproduces every exported row's md5. If
+not, it rolls back. Triggers are off, so `updated_at` and slugs stay. `cutover-check` is **NO-GO** until all
+of these hold:
+- a rebase receipt exists;
+- no destination row mentions the source's storage origin anywhere;
+- every rebased reference resolves at the destination to bytes whose SHA-256 equals the source's;
+- external references are unchanged;
+- every transferred file is present and byte-identical;
+- a fresh-browser report (below) is clean.
+
+## Fresh-browser evidence (`tools/staging-move/browser-check.mjs`)
+
+Local destinations only. It builds the game against the destination, opens a **new** Chromium (new
+context, no cache) and blocks the **source's storage origin in that browser alone**. It then plays as a
+player:
+
+- Home: the poster;
+- Archive: wide art, or both category images when there is no wide art;
+- an archived puzzle's page: its poster;
+- today's puzzle to the score: category images and every reveal;
+- the finished Home: wide art and the Tomorrow silhouette;
+- a picture quiz: the prompt;
+- Studio, with a made-up admin's local session.
+
+Every slot in the destination content must arrive from the destination with HTTP 200 and render. **Any**
+request to the old origin fails the check. A dormant prompt must not be shown. External images show up as
+blocked non-local hosts, not as failures. Before the rebase, the same check fails (rehearsed as the
+negative control).
+
+**On-device Studio drafts (no-touch guard).** Drafts live only in the Studio device's browser, under
+`wtf-editor-draft:<id>` (`src/admin/editorDraft.js`):
+- **Not affected by the switch:** their keys don't depend on the project URL or schema, and the app's only
+  bulk local-storage sweep removes `sb-*auth-token` keys alone (unit test).
+- **Proven in the browser:** the check starts with made-up drafts in place and fails unless they are
+  byte-identical at the end.
+- **Not touched by any tool:** nothing in this tooling reads or writes a device.
+- **Never cleared by the cutover plan:** see GO-NO-GO.md (same site origin, don't clear site data, the
+  owner saves or copies drafts first).
+
+## Rehearse it (local fixtures, synthetic content)
+
+Needs Docker. Both stacks are disposable and separate from the repo's dev stack (556xx).
+
+```bash
+npm ci
+node tools/staging-move/fixture.mjs src-start      # SOURCE fixture (558xx): WTF's shape, Storage on
+node tools/staging-move/fixture.mjs dest-start     # DESTINATION fixture (557xx): shared auth + sentinels
+npm run test:staging-move                          # 14 unit + 20 rehearsal checks (about 4 minutes)
+node tools/staging-move/fixture.mjs src-stop
+node tools/staging-move/fixture.mjs dest-stop
+```
+
+The rehearsal resets both stacks, loads synthetic content, image files and made-up people
+(`tools/staging-move/synthetic.mjs`), writes local target files under `.runtime/staging-move/targets/`
+(0600), then runs every command above in order. That includes the negative browser control before the
+rebase, the GO gate after it, a full LIFO undo and redo, the game's own flows (guest, member, Studio
+admin, guest-to-account, Delete account, link previews), the shared-auth audit and rollback. It ends by
+proving the source's content, personal rows and stored files never changed.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `supabase/staging-move/wtf_namespace.generated.sql` | GENERATED: the schema migrations 0001–0008 leave, moved into its own schema `wtf`, plus the overlay. `node tools/staging-move/build-namespace.mjs [--check]` (needs the local stack freshly reset with `npm run db:reset`) |
-| `supabase/staging-move/wtf_shared_auth.sql` | hand-written overlay: schema grants, optional columns, flags row, namespaced `wtf_images_*` storage policies |
-| `supabase/staging-move/dest-fixture/` | the destination fixture stack: `config.toml` (ports 557xx, `wtf` exposed, storage on) and `studio_shared_fixture.sql` (SYNTHETIC Rainbow/Cluevoyance sentinels with the colliding names, plus an empty `wtf` placeholder) |
-| `tools/staging-move/move.mjs` | `export`, `assets`, `install`, `plan` (dry run), `import --apply`, `verify`, `assets-upload`, `rebase`, `rollback` |
-| `tools/staging-move/fixture.mjs` | starts/resets the destination stack; turns the repo's local stack into the synthetic source |
-| `tools/staging-move/synthetic.mjs` | the made-up `fx-` content, people and image files (not the repo seed, not real content) |
-| `tools/staging-move/browser-check.mjs` | a local production build pointed at the destination, driven in Chromium; every non-loopback request is blocked |
+| `GO-NO-GO.md` | the decision packet: gates, exact shared-production changes, auth alternatives, rollback, WorkOS preview checklist |
+| `wtf_namespace.generated.sql` | GENERATED (`tools/staging-move/build-namespace.mjs [--check]`, on a freshly reset dev stack): migrations 0001–0008 moved into `wtf` + the overlay |
+| `wtf_shared_auth.sql` | overlay: schema grants, loose-file columns, flags row, namespaced `wtf_images_*` storage policies |
+| `source-fixture/config.toml`, `dest-fixture/` | the two fixture stacks (destination: SYNTHETIC Rainbow/Cluevoyance sentinels, empty `wtf` placeholder) |
+| `tools/staging-move/target.mjs` | targets, the hosted gate, secret handling, the read-only source transaction |
+| `tools/staging-move/move.mjs` | the commands above |
+| `tools/staging-move/browser-check.mjs` | the fresh-browser evidence |
+| `tools/staging-move/fixture.mjs`, `synthetic.mjs` | fixture stacks, made-up content and people |
 | `tests/staging-move/` | `unit.test.mjs` (no database) and `rehearsal.test.mjs` (both stacks) |
-| `src/game/dbSchema.js` | the app's one change: `VITE_SUPABASE_DB_SCHEMA` (default `public`, so requests are byte-identical) adds PostgREST `Accept-Profile`/`Content-Profile`; `api/puzzle.js` reads `SUPABASE_DB_SCHEMA` |
+| `src/game/dbSchema.js` | the app's one change: `VITE_SUPABASE_DB_SCHEMA` (default `public`: requests unchanged) |
 
-## Rehearse it
+## What the shared-auth audit found
 
-Needs Docker. Both stacks are local and disposable.
+1. **Game-local code deleted the shared auth user.** Two functions delete the person's auth user:
+   `import_guest_history()` (the emptied guest) and `delete_local_account()` (Delete account). In a shared
+   project, that cascades into other games' rows. In `wtf` they remove WTF rows only, and the generator
+   asserts that no function writes to `auth`. These are WTF's own functions in WTF's own schema: nothing in
+   `auth` or in another game changes. Removing a studio identity stays the studio's separate, governed
+   operation, and the rehearsal shows that it cascades cleanly through WTF's tables.
+2. **Name collisions:** `public.accounts` and the RPC names exist in Rainbow. Everything WTF owns lives in
+   `wtf`. No Rainbow object is reused, merged, repointed or altered.
+3. **Storage policy names** are namespaced (`wtf_images_*`), so they neither collide with nor defer to
+   another game's policies.
+4. **Exposed schemas:** add `wtf` to the Data API only after the install. An exposed schema that doesn't
+   exist breaks PostgREST for every game. Rollback leaves an empty `wtf` schema for this reason.
+5. **Anonymous sign-ins are project-wide.** A WTF guest is an anonymous auth user, i.e. role
+   `authenticated`. `audit-shared-auth` lists every other-game policy such a guest would also satisfy
+   (the fixture's Rainbow leaderboard is the example). Alternatives are in GO-NO-GO.md.
+6. **Personal history does not move:** at cutover every browser starts as a new guest. This is a product
+   decision.
+7. **Pre-existing, unchanged:** `games` is readable by anyone, drafts included (`games_read_all`).
 
-```bash
-npm ci
-npm run db:start                                   # SOURCE stack (556xx)
-node tools/staging-move/fixture.mjs dest-start     # DESTINATION fixture stack (557xx)
-npm run test:staging-move                          # unit + full rehearsal (about 1 minute)
-node tools/staging-move/browser-check.mjs          # daily, archive, quiz/share links, Studio, in Chromium
-npm run db:reset                                   # give the source stack its seed back
-node tools/staging-move/fixture.mjs dest-stop
-```
-
-The rehearsal replaces the source stack's seed with the synthetic fixture and
-adds made-up people with personal rows (a beta email user, a guest, a member, an
-admin). It resets the destination stack to the bare shared fixture and adds made-up
-Rainbow-only, Cluevoyance-only and shared people. Then it runs, in order: export,
-asset checks, install, dry run, import, repeat import, tamper/conflict refusals,
-asset upload and byte checks, isolation, personal-data exclusion, Data API reads,
-link previews, guest/member/admin flows, guest handoff, Delete account, studio-level
-deletion, URL rebase, rollback, and a full repeat after the rollback.
-
-## What the shared-auth audit found (and what the candidate does about it)
-
-1. **Game-local code deleted the shared auth user.** `import_guest_history()`
-   deletes the emptied guest's auth user, and `delete_local_account()` (Delete
-   account) deletes the person's auth user. In a shared project, that one
-   statement cascades into Rainbow's `accounts`/scores and Cluevoyance's rows. The
-   control test shows it inside BEGIN…ROLLBACK on the synthetic sentinels. In `wtf`,
-   both functions remove only WTF's rows. The generator asserts that no function
-   writes to `auth`. Removing a studio identity is the studio's **separate,
-   governed operation**: the rehearsal shows that deleting an auth user cascades
-   cleanly through every WTF table and rebuilds community stats.
-   *Trade-off:* emptied anonymous guests now stay in auth until that studio cleanup runs.
-2. **Name collisions.** `public.accounts` and the RPC names (`ensure_account`,
-   `delete_my_account`, …) exist in Rainbow. Everything WTF owns lives in `wtf`.
-   Rainbow's tables are not reused, merged or repointed.
-3. **Storage policy names.** WTF's old policies ("Anyone can read images",
-   "Admins can upload images") were created `if not exists`. In a shared project,
-   another game's policy with the same name would make WTF silently skip its own.
-   The candidate's policies are `wtf_images_read/admin_insert/admin_update/admin_delete`.
-4. **The Data API's exposed schemas can take every game down.** PostgREST
-   refuses to load its schema cache (for the whole project) while an exposed
-   schema does not exist. Seen on the fixture stack. **Order:** install `wtf` first,
-   then expose it. On rollback, the empty `wtf` schema stays until `wtf` has been
-   removed from the exposed list.
-5. **Personal history does not move** (as required). At cutover, every browser
-   becomes a new guest on the new project: streaks, plays, favorites and accounts
-   start empty, and crowd stats start at zero. This is a product decision for the
-   owner (announce it, or plan a separately approved, per-person opt-in transfer
-   later).
-6. **Image addresses embed the source host.** Uploaded images are stored in
-   content as `<source>/storage/v1/object/public/wtf-images/…`. Until those are
-   rewritten, the moved game still loads its images from the source project, so
-   the source **cannot be repurposed**. `move.mjs rebase` rewrites only that
-   origin (columns and `questions[].questionImage`), with triggers off. It is
-   proven reversible: undoing it in a query must reproduce the export's fingerprint.
-   It changes stored content strings, so it needs the owner's approval.
-7. **Pre-existing, not changed:** `games` is readable by anyone, drafts and
-   future-dated quizzes included (`games_read_all`, 0003). The candidate keeps that
-   behaviour exactly. Flagged for a separate decision.
-8. **Not auditable from this repository:** Rainbow's own Delete account. If it
-   deletes the auth user, deleting a Rainbow account would also remove that
-   person's WTF rows (through the cascade from `auth.users`). Check this in
-   Rainbow's code before cutover.
-
-## The real move (each step a separate approval; none of this has been run)
-
-1. **Freeze**: no Studio edits during the window.
-2. **Source snapshot** (read-only, already exists): `node tools/hosted.mjs counts --out <dir>`, `inventory --out <dir>`.
-3. **Source export** (read-only): needs a small approved addition to `tools/hosted.mjs`: run the SQL of
-   `exportSql()` and `fingerprintSql()` from `tools/staging-move/` through its read-only `query()`, and write
-   `games.jsonl` + `manifest.json` in this tool's format. Image **bytes** are not downloaded by any tool yet:
-   an approved read-only download of the listed `wtf-images` objects is needed, then `move.mjs assets`.
-   Keep the export in `.runtime/` (git-ignored); it holds unreleased answers and never goes into git,
-   a pull request or a chat.
-4. **Destination install**: `move.mjs` is loopback-only by design. Applying
-   `wtf_namespace.generated.sql` to the shared project needs an approved remote mode
-   (or the SQL editor) with the isolation snapshot taken before and after.
-5. **Import / verify / assets-upload** against the destination, the same way. `verify` also checks the
-   per-row `legacy_md5` against the step-2 `counts.json` (equal to hosted.mjs's `row_md5` when the column
-   order matches the inventory).
-6. **Preview deployment** pointed at the destination (Vercel preview env only); browser-check equivalent by hand.
-7. **Switch** production env vars (below), redeploy, smoke test.
-
-### Remaining hosted configuration (destination project)
-
-- Data API → exposed schemas: add `wtf` **after** step 4 (finding 4). Keep `extra_search_path` as is.
-- Auth → anonymous sign-ins **on**. This is a project-wide setting, so confirm it is acceptable for Rainbow.
-- Auth → Site URL / redirect allow-list: add `https://whatthefudge.gg/auth/callback` (and the preview origins).
-  The Site URL is shared; leave Rainbow's.
-- The `custom:platform` provider is already there (shared). The WorkOS application must allow the
-  destination project's `/auth/v1/callback`.
-- Storage: `wtf-images` and its 4 `wtf_images_*` policies come from the install. Check that the per-file size
-  limit allows Studio's uploads.
-- Admin grant (after the owner's first sign-in to WTF on the destination):
-  `insert into wtf.admins (user_id) select user_id from wtf.accounts where global_user_id = 'user_…';`
-- Vercel (Production, then Preview): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` → destination;
-  `VITE_SUPABASE_DB_SCHEMA=wtf`; `SUPABASE_DB_SCHEMA=wtf` (or rely on the VITE name) for `api/`.
-- `wtf_flags.beta_editing` starts off at the destination; switching it on is the owner's call.
-
-## Rollback
-
-- **Before the switch:** the source is untouched (the rehearsal proves the source content and every personal
-  row are byte-identical before and after). Remove the destination copy with `move.mjs rollback`: it deletes
-  the `wtf-images` files, bucket and policies and every object in `wtf`, leaves an empty `wtf` schema, and
-  checks that every other game's rows, auth users, buckets, policies and functions are identical. It refuses
-  while WTF player rows exist unless `--discard-destination-players` is given with approval.
-- **After the switch:** put the Vercel env vars back to the source values (or use Vercel's instant rollback to
-  the recorded production deployment). The source still holds everything as of the freeze. Plays and Studio
-  edits made on the destination after the switch are not carried back: list them first
-  (`move.mjs verify` against the pre-switch manifest shows changed and extra ids) and decide.
-
-### How to verify the old rollback before any switch
-
-1. Record the current production deployment id and the source's `hosted.mjs counts --out pre/` snapshot.
-2. Do steps 3–6 against the destination with production untouched. Production must still read the source,
-   and `hosted.mjs counts --out mid/` + `compare pre/counts.json mid/counts.json` must report identical.
-3. On a Vercel **preview**, flip the env vars to the destination and back. Each time, confirm which project the
-   preview reads (Network tab: host and `Accept-Profile: wtf`).
-4. Rehearse the destination `rollback` on the destination itself, then re-install and re-import (the
-   rehearsal's last two tests do this locally), so both directions have been exercised before the real switch.
-
-## Freeing the slot for studio staging (later, separate approvals)
-
-Only after: the cutover is verified (`verify` ok, images rebased with approval or otherwise not served by the
-source), the game has run on the destination for an agreed period with no rollback, and the owner approves.
-Then:
-
-1. Take a final read-only snapshot and export of the source (`hosted.mjs counts/export/inventory`) and store it
-   off-project.
-2. **Pause** the source project (do not delete it). A paused free project can be resumed if a rollback is ever
-   needed.
-3. Create or resume the studio staging project in the freed slot. It is a separate project with its own keys;
-   nothing in this repository points at it.
-4. Deleting the source is a further decision, outside this work.
-
-## Verified here vs. not verified
-
-Verified on local stacks (Supabase CLI images, Postgres 17, GoTrue, PostgREST, Storage): everything in
-`tests/staging-move/rehearsal.test.mjs` and the browser check (daily, archive, `/quiz/<slug>`, `/s/<code>`,
-Studio dashboard with a made-up admin session, every Data API call carrying `Accept-Profile: wtf`).
-
-**Not verified:** anything hosted. That includes the real content's size, shape and column order, the real
-destination's other games (only synthetic sentinels with the colliding names), hosted Postgres or PostgREST
-versions, hosted auth/WorkOS settings, real image byte downloads, the `custom:platform` round trip in a browser
-(not automatable; the admin session came from the local GoTrue password grant), Vercel functions as deployed
-(the handlers were called directly), and Rainbow's own deletion code.
+Rainbow's own migration conventions and Delete account were **not reviewed**: no Rainbow repository is
+attached to or listed for this session, and none was added.

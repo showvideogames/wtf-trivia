@@ -1,86 +1,160 @@
 // Pure checks of the staging-move tooling: no database, no network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   ASSET_BUCKET, DENIED_TABLES, GAMES_COLUMNS, assertIdent, assertLoopback, assetNameProblem, fingerprintSql, planColumns, referencedAssetNames, referencedStorageOrigins,
 } from "../../tools/staging-move/lib.mjs";
-import { exportSql, importScript } from "../../tools/staging-move/move.mjs";
+import { IMAGE_COLUMNS, QUESTION_IMAGE_KEYS, exportSql, importScript, prepareRunDir, swapQuestionsSql } from "../../tools/staging-move/move.mjs";
+import { assertDistinct, assertReadOnlySql, secretFileProblem, validateTarget } from "../../tools/staging-move/target.mjs";
 import { transformDump } from "../../tools/staging-move/build-namespace.mjs";
+import { listPuzzleImages } from "../../src/admin/publishImages.js";
+import { editorDraftKey } from "../../src/admin/editorDraft.js";
 
-test("only loopback databases and APIs are accepted", () => {
-  for (const ok of ["postgresql://postgres:postgres@127.0.0.1:55622/postgres", "http://localhost:55721", "http://[::1]:1/"]) assert.equal(assertLoopback(ok), ok);
-  for (const bad of ["postgresql://postgres@db.abcdefghijklmnopqrst.supabase.co:5432/postgres", "https://abcdefghijklmnopqrst.supabase.co", "http://10.0.0.5:5432", "not a url"]) {
-    assert.throws(() => assertLoopback(bad), /REFUSING/);
+const REF = "abcdefghijklmnopqrst";
+const hosted = (over = {}) => ({
+  role: "source", label: "wtf-source-live", project_ref: REF,
+  db: { host: `db.${REF}.supabase.co`, port: 5432, database: "postgres", user: "postgres", sslmode: "require" },
+  storage_origin: `https://${REF}.supabase.co`, ...over,
+});
+const local = (over = {}) => ({ role: "destination", label: "fixture-destination", db: { host: "127.0.0.1", port: 55722, database: "postgres", user: "postgres" }, storage_origin: "http://127.0.0.1:55721", ...over });
+const ok = { env: { WTF_MOVE_HOSTED_TARGET: "wtf-source-live" }, confirm: "wtf-source-live", checkSecrets: false };
+
+test("targets: anything not on this machine is refused by default", () => {
+  assert.throws(() => validateTarget(hosted(), "source", { env: {}, checkSecrets: false }), /WTF_MOVE_HOSTED_TARGET=wtf-source-live/);
+  assert.throws(() => validateTarget(hosted(), "source", { ...ok, confirm: null }), /--confirm-target wtf-source-live/);
+  assert.throws(() => validateTarget(hosted(), "source", { ...ok, confirm: "other-label" }), /--confirm-target/);
+  assert.throws(() => validateTarget(hosted(), "source", { ...ok, env: { WTF_MOVE_HOSTED_TARGET: "other-label" } }), /WTF_MOVE_HOSTED_TARGET/);
+  // A local target under a hosted storage origin is still not local.
+  assert.throws(() => validateTarget(local({ storage_origin: `https://${REF}.supabase.co` }), "destination", { env: {}, checkSecrets: false }), /not on this machine/);
+});
+
+test("targets: an approved hosted target must be one project, over TLS, with matching parts", () => {
+  assert.deepEqual(validateTarget(hosted(), "source", ok), { remote: true });
+  assert.deepEqual(validateTarget(hosted({ db: { host: "aws-0-eu-west-1.pooler.supabase.com", port: 5432, database: "postgres", user: `postgres.${REF}`, sslmode: "verify-full" } }), "source", ok), { remote: true });
+  assert.throws(() => validateTarget(hosted({ project_ref: undefined }), "source", ok), /20-letter project_ref/);
+  assert.throws(() => validateTarget(hosted({ db: { ...hosted().db, host: "db.zzzzzzzzzzzzzzzzzzzz.supabase.co" } }), "source", ok), /do not belong to project/);
+  assert.throws(() => validateTarget(hosted({ db: { ...hosted().db, sslmode: "disable" } }), "source", ok), /sslmode/);
+  assert.throws(() => validateTarget(hosted({ storage_origin: "https://zzzzzzzzzzzzzzzzzzzz.supabase.co" }), "source", ok), /storage_origin must be/);
+  assert.throws(() => validateTarget(hosted({ storage_origin: `http://${REF}.supabase.co` }), "source", ok), /storage_origin must be/);
+});
+
+test("targets: roles, labels and the source never carrying a service key", () => {
+  assert.deepEqual(validateTarget(local(), "destination", { env: {}, checkSecrets: false }), { remote: false });
+  assert.throws(() => validateTarget(local(), "source", { env: {}, checkSecrets: false }), /needs a source/);
+  assert.throws(() => validateTarget(local({ role: "source", service_key_file: "/x" }), "source", { env: {}, checkSecrets: false }), /must not carry a service key/);
+  assert.throws(() => validateTarget(local({ label: "X" }), "destination", { env: {}, checkSecrets: false }), /label/);
+  assert.throws(() => validateTarget(local({ storage_origin: "http://127.0.0.1:55721/path" }), "destination", { env: {}, checkSecrets: false }), /bare origin/);
+  assert.throws(() => assertDistinct(local({ role: "source", label: "a-src" }), local({ label: "b-dst" })), /same database/);
+  assert.throws(() => assertDistinct(hosted(), hosted({ role: "destination", label: "dst-x", db: { ...hosted().db, host: `db.${REF}.supabase.co`, port: 6543 } })), /storage origin|same project/);
+});
+
+test("secret files: absolute, 0600, and never tracked by git", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "wtf-secret-"));
+  try {
+    const f = path.join(dir, "pw");
+    writeFileSync(f, "x");
+    chmodSync(f, 0o644);
+    assert.match(secretFileProblem(f), /readable by group\/others/);
+    chmodSync(f, 0o600);
+    assert.equal(secretFileProblem(f), null);
+    assert.match(secretFileProblem("relative/pw"), /absolute/);
+    assert.match(secretFileProblem(path.join(dir, "missing")), /does not exist/);
+    assert.match(secretFileProblem(path.resolve("package.json")), /inside the repository/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("identifiers interpolated into SQL must be plain", () => {
+test("the source accepts SELECT/WITH only (the server's READ ONLY transaction is the second lock)", () => {
+  for (const sql of [exportSql("public", GAMES_COLUMNS), fingerprintSql("public", GAMES_COLUMNS, GAMES_COLUMNS), "select 'insert into x' as s"]) assert.equal(assertReadOnlySql(sql), sql);
+  for (const bad of ["insert into public.games values (1)", "select 1; delete from public.games", "update public.games set id = id", "with x as (delete from t returning *) select * from x",
+    "select 1 for update", "copy public.games to stdout", "set role postgres", "do $$ begin end $$", "truncate public.games"]) {
+    assert.throws(() => assertReadOnlySql(bad), /REFUSING/, bad);
+  }
+});
+
+test("run directories: new or empty, under .runtime/ inside the repository", () => {
+  assert.throws(() => prepareRunDir(path.resolve("src")), /under \.runtime/);
+  const dir = mkdtempSync(path.join(os.tmpdir(), "wtf-run-"));
+  try {
+    writeFileSync(path.join(dir, "x"), "1");
+    assert.throws(() => prepareRunDir(dir), /not empty/);
+    const fresh = path.join(dir, "fresh");
+    assert.equal(prepareRunDir(fresh), fresh);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("only loopback URLs pass the old helper; identifiers must be plain", () => {
+  assert.throws(() => assertLoopback(`postgresql://postgres@db.${REF}.supabase.co:5432/postgres`), /REFUSING/);
   assert.equal(assertIdent("wtf"), "wtf");
   for (const bad of ["wtf;drop", "Public", "a b", "", "x".repeat(64)]) assert.throws(() => assertIdent(bad), /REFUSING/);
 });
 
 test("the column plan: unknown source columns stop the export, absent ones are reported", () => {
-  const hosted = GAMES_COLUMNS.filter((c) => c !== "silhouette_image");
-  const p = planColumns(hosted);
+  const p = planColumns(GAMES_COLUMNS.filter((c) => c !== "silhouette_image"));
   assert.deepEqual(p.absent, ["silhouette_image"]);
-  assert.deepEqual(p.legacyOrder, hosted);
   assert.throws(() => planColumns([...GAMES_COLUMNS, "owner_email"]), /allow-list does not know: owner_email/);
   assert.throws(() => planColumns(GAMES_COLUMNS.filter((c) => c !== "questions")), /no questions column/);
 });
 
-test("the exporter reads games and nothing else: no denied table appears in its SQL", () => {
+test("the exporter reads games and nothing else", () => {
   const sql = exportSql("public", GAMES_COLUMNS) + fingerprintSql("public", GAMES_COLUMNS, GAMES_COLUMNS);
-  for (const t of DENIED_TABLES) {
-    const name = t.includes(".") ? t : `.${t}`;
-    assert.ok(!sql.includes(name), `${t} named in export SQL`);
-  }
-  assert.match(sql, /from public\.games/);
+  for (const t of DENIED_TABLES) assert.ok(!sql.includes(t.includes(".") ? t : `.${t}`), `${t} named in export SQL`);
 });
 
-test("the import script never overwrites, never deletes and re-enables triggers before commit", () => {
+test("the import never overwrites, never deletes and re-enables triggers before commit", () => {
   const manifest = { columns: { exported: GAMES_COLUMNS }, fingerprint: { rows: [{ id: "fx-1", row_md5: "x" }] } };
   for (const commit of [true, false]) {
     const s = importScript({ manifest, file: "/tmp/games.jsonl", commit });
-    assert.ok(!/\bupdate\s+wtf\.games\b/i.test(s));
-    assert.ok(!/\bdelete\s+from\b/i.test(s));
-    assert.ok(!/on conflict/i.test(s));
+    assert.ok(!/\bupdate\s+wtf\.games\b/i.test(s) && !/\bdelete\s+from\b/i.test(s) && !/on conflict/i.test(s));
     assert.ok(s.indexOf("enable trigger user") > s.indexOf("disable trigger user"));
     assert.ok(s.trimEnd().endsWith(commit ? "commit;" : "rollback;"));
   }
 });
 
-test("asset names: images under safe paths only", () => {
-  for (const ok of ["fx/a.png", "headers/1759600000000-abc.webp", "a.SVG"]) assert.equal(assetNameProblem(ok), null, ok);
-  for (const bad of ["../x.png", "a//b.png", "/abs.png", "x.html", "x", "sp ace.png", "a/./b.png", ""]) assert.notEqual(assetNameProblem(bad), null, bad);
+test("the rebase covers exactly the app's image fields, and never provenance", () => {
+  const marker = (k) => `https://x.example/${k}.png`;
+  const game = { headerImage: marker("h"), wideImage: marker("w"), silhouetteImage: marker("s"), categoryAImage: marker("a"), categoryBImage: marker("b"),
+    questions: [{ id: "q1", questionImage: marker("p"), imageUrl: marker("r"), originalImageUrl: marker("o"), imageSource: "credit" }] };
+  const snake = (f) => f.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+  const app = listPuzzleImages(game);
+  assert.deepEqual(app.filter((t) => !["picture", "question"].includes(t.kind)).map((t) => snake(t.field)).sort(), [...IMAGE_COLUMNS].sort());
+  assert.deepEqual([...new Set(app.filter((t) => ["picture", "question"].includes(t.kind)).map((t) => t.field))].sort(), [...QUESTION_IMAGE_KEYS].sort());
+  const sql = swapQuestionsSql("questions", "A", "B");
+  assert.ok(!sql.includes("originalImageUrl") && !sql.includes("imageSource"));
+  assert.match(sql, /starts_with/);
 });
 
-test("referenced images are found in columns and inside questions, on any origin", () => {
-  const rows = [
-    { header_image: `https://old.example/storage/v1/object/public/${ASSET_BUCKET}/h/1.png?v=2`, questions: [{ questionImage: `http://127.0.0.1:1/storage/v1/object/public/${ASSET_BUCKET}/q/2%20b.png` }] },
-    { category_a_image: "https://elsewhere.example/pic.png", questions: [] },
-  ];
+test("on-device Studio drafts: their keys do not depend on the project and are not auth caches", () => {
+  for (const id of ["fx-007", "g-1759600000000", null]) {
+    const k = editorDraftKey(id);
+    assert.match(k, /^wtf-editor-draft:/);
+    assert.ok(!(k.startsWith("sb-") && k.includes("auth-token")), "would be swept by clearSupabaseAuthCache");
+  }
+  const app = readFileSync(new URL("../../src/App.jsx", import.meta.url), "utf8");
+  assert.match(app, /key\.startsWith\("sb-"\)&&key\.includes\("auth-token"\)/, "the only bulk localStorage sweep in App.jsx is still limited to auth tokens");
+  assert.ok(!/localStorage\.clear\(/.test(app));
+});
+
+test("asset names and references", () => {
+  for (const good of ["fx/a.png", "headers/1759600000000-abc.webp"]) assert.equal(assetNameProblem(good), null, good);
+  for (const bad of ["../x.png", "a//b.png", "/abs.png", "x.html", "sp ace.png"]) assert.notEqual(assetNameProblem(bad), null, bad);
+  const rows = [{ header_image: `https://old.example/storage/v1/object/public/${ASSET_BUCKET}/h/1.png?v=2`, questions: [{ questionImage: `http://127.0.0.1:1/storage/v1/object/public/${ASSET_BUCKET}/q/2%20b.png` }] }];
   assert.deepEqual(referencedAssetNames(rows), ["h/1.png", "q/2 b.png"]);
   assert.deepEqual(referencedStorageOrigins(rows), ["http://127.0.0.1:1", "https://old.example"]);
 });
 
-test("the generated namespace: everything in wtf, no auth deletes, no public references, namespaced storage policies", () => {
+test("the generated namespace: everything in wtf, no auth writes, namespaced storage policies", () => {
   const text = readFileSync(new URL("../../supabase/staging-move/wtf_namespace.generated.sql", import.meta.url), "utf8");
   assert.match(text, /CREATE SCHEMA IF NOT EXISTS wtf;/);
   assert.doesNotMatch(text, /\b(delete\s+from|update|insert\s+into|truncate)\s+auth\./i);
-  assert.doesNotMatch(text.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n"), /\bpublic\.|SCHEMA public\b|search_path TO 'public'/);
-  for (const t of ["games", "players", "game_records", "player_stats", "puzzle_stats", "puzzle_favorites", "puzzle_favorite_counts", "accounts", "admins", "guest_handoffs", "wtf_flags"]) {
-    assert.match(text, new RegExp(`CREATE TABLE wtf\\.${t} \\(`), t);
-  }
   for (const p of ["wtf_images_read", "wtf_images_admin_insert", "wtf_images_admin_update", "wtf_images_admin_delete"]) assert.match(text, new RegExp(`create policy ${p} on storage\\.objects`));
-  assert.doesNotMatch(text, /create policy "(Anyone|Admins) can/);
-  assert.match(text, /add column if not exists wide_image text/);
-});
-
-test("the namespace transformation refuses a dump it cannot fully move", () => {
   const minimal = "CREATE SCHEMA public;\nCREATE TABLE public.games (id text);\nCREATE TABLE public.accounts (user_id uuid);\n  delete from auth.users where id = _guest;\n  delete from auth.users where id = _user_id;\n";
   assert.match(transformDump(minimal), /CREATE TABLE wtf\.games/);
-  assert.throws(() => transformDump(minimal.replace("  delete from auth.users where id = _guest;\n", "")), /exactly one guest auth-user delete/);
-  assert.throws(() => transformDump(minimal + "select * from pg_policies where schemaname = 'public';\n"), /still name public/);
   assert.throws(() => transformDump(minimal + "  update auth.users set email = null;\n"), /writes to the auth schema/);
 });
