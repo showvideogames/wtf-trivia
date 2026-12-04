@@ -163,6 +163,7 @@ function SettingsMenu({ sound }) {
             <span>Sound effects</span>
             <span className="sh-sound-state" aria-hidden="true">{sound.muted ? "Off" : "On"}</span>
           </button>
+          <a className="sh-menu-item" href="https://www.rainbowcategories.com/privacy">Privacy</a>
         </section>
       )}
     </div>
