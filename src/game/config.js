@@ -9,13 +9,21 @@
 //   VITE_PLATFORM_DISCOVERY_URL    the shared sign-in's OpenID discovery document;
 //                                  empty = accounts OFF (guest-only build, exactly today's game)
 //   VITE_ACCOUNTS_ENABLED          "false" hides every sign-in surface (emergency switch)
+//   VITE_SUPABASE_DB_SCHEMA        the schema holding the game's tables; empty = "public"
+//                                  (today); "wtf" in a project shared with other studio
+//                                  games (supabase/staging-move/README.md)
 //
 // See .env.example and docs/SHARED-ACCOUNTS.md.
+
+import { SUPABASE_DB_SCHEMA } from "./dbSchema.js";
 
 const trim = (v) => (typeof v === "string" ? v.trim() : "");
 
 export const SUPABASE_URL = trim(import.meta.env.VITE_SUPABASE_URL);
 export const SUPABASE_KEY = trim(import.meta.env.VITE_SUPABASE_ANON_KEY) || trim(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
+
+/** The schema of the game's tables: "public" unless configured (src/game/dbSchema.js). */
+export { SUPABASE_DB_SCHEMA };
 
 /** True when the app has a Supabase project to talk to. */
 export const SUPABASE_CONFIGURED = SUPABASE_URL !== "" && SUPABASE_KEY !== "";

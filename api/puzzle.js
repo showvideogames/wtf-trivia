@@ -19,6 +19,7 @@
 import { isPuzzleId, puzzleIdFromPath } from "../src/puzzleLink.js";
 import { isQuizSlug, quizSlugFromPath, resolveQuizSlugs } from "../src/quizSlug.js";
 import { previewReleased, puzzleMeta, withPuzzleMeta } from "../src/puzzleMeta.js";
+import { dbSchema, profileHeaders } from "../src/game/dbSchema.js";
 
 const TIMEOUT_MS = 4000;
 // Preview columns. The share names and wide artwork were added by later
@@ -31,7 +32,9 @@ const COLUMNS = [
 function supabaseConfig(env) {
   const url = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const key = String(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
-  return url && key ? { url, key } : null;
+  // The game's schema: "public" unless configured (a project shared with other studio games).
+  const schema = dbSchema(env.SUPABASE_DB_SCHEMA || env.VITE_SUPABASE_DB_SCHEMA);
+  return url && key ? { url, key, schema } : null;
 }
 
 const rowToPreviewGame = (row) => ({
@@ -58,7 +61,7 @@ export async function loadPreviewGame(id, { fetchImpl = fetch, env = process.env
   for (const [i, columns] of COLUMNS.entries()) {
     const res = await fetchImpl(
       `${config.url}/rest/v1/games?id=eq.${encodeURIComponent(id)}&select=${columns}${withQuestionCount ? ",questions" : ""}&limit=1`,
-      { headers: { apikey: config.key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) },
+      { headers: { apikey: config.key, Accept: "application/json", ...profileHeaders(config.schema) }, signal: AbortSignal.timeout(TIMEOUT_MS) },
     );
     // 400: a column this database doesn't have yet; try the basics.
     if (res.status === 400 && i < COLUMNS.length - 1) continue;
@@ -79,7 +82,7 @@ export async function loadQuizSlugs({ fetchImpl = fetch, env = process.env } = {
   if (!config) throw new Error("Supabase is not configured.");
   for (const [i, columns] of SLUG_COLUMNS.entries()) {
     const res = await fetchImpl(`${config.url}/rest/v1/games?select=${columns}`,
-      { headers: { apikey: config.key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      { headers: { apikey: config.key, Accept: "application/json", ...profileHeaders(config.schema) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
     // 400: a database without the slug column yet (0004_quiz_slugs.sql).
     if (res.status === 400 && i < SLUG_COLUMNS.length - 1) continue;
     if (!res.ok) throw new Error(`Supabase error ${res.status}`);

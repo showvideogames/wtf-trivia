@@ -4,7 +4,8 @@
  * provider `custom:platform`. The Cluevoyance tool (tools/workos.mjs) with the
  * project ref, application names and variable names renamed for WTF.
  *
- *   LOCAL stack (supabase/config.toml; Phase 1 manual smoke only, when approved):
+ *   LOCAL stack (supabase/config.toml, or WTF_LOCAL_WORKDIR=<another local stack's workdir>;
+ *   manual smoke only, when approved):
  *     npm run workos -- local register --authkit-domain <name>-staging.authkit.app
  *     npm run workos -- local wire
  *     npm run workos -- local status | remove
@@ -88,8 +89,12 @@ async function workos(method, urlPath, body) {
 }
 
 // ── targets ──
+// WTF_LOCAL_WORKDIR (optional): another LOCAL stack's workdir, e.g. the isolated sign-in fixture
+// (.runtime/staging-move/iso, supabase/staging-move/signin/README.md). Still refused unless loopback.
 function localTarget() {
-  const out = execSync("npx supabase status -o json", { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const workdir = (process.env.WTF_LOCAL_WORKDIR ?? "").trim();
+  const args = workdir ? ` --workdir ${JSON.stringify(path.resolve(ROOT, workdir))}` : "";
+  const out = execSync(`npx supabase status -o json${args}`, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const json = JSON.parse(out.slice(out.indexOf("{")));
   const host = new URL(json.API_URL).hostname;
   if (!["127.0.0.1", "localhost", "::1"].includes(host)) throw new Error(`REFUSING: ${json.API_URL} is not a local stack.`);

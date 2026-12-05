@@ -1,0 +1,26 @@
+{
+  "format": "wtf-release-gates/2",
+  "candidate_commit": "<git rev-parse HEAD of the approved candidate>",
+  "release_manifest_sha256": "a28b7fa57c3faa4194a2e79587afc315effdc7b0f4bbe8098541fa7e4600008a",
+  "baseline_deployment": { "id": 8219962693, "sha": "5f6fa1ce82ce43cca0f09c474e9a8f16f9f5be2b" },
+  "decisions": {
+    "hosted_move_prep": true,
+    "beta_player_restart": true,
+    "keep_old_project": true
+  },
+  "founder_approval": {
+    "approved": false,
+    "approved_by": "<Deb>",
+    "approved_at": "<ISO-8601>",
+    "approval_sha256": "<node tools/staging-move/release.mjs approval-hash>"
+  },
+  "operator_gates": {
+    "studio_freeze": false,
+    "rainbow_owner_reviewed": false,
+    "production_freeze": false
+  },
+  "rollback_discard": {
+    "players": false,
+    "content": false
+  }
+}
