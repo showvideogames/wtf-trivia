@@ -6,6 +6,14 @@ const desktop = process.argv.includes("--desktop");
 const viewport = desktop ? { width: 1280, height: 800 } : { width: 375, height: 667 };
 const activate = locator => desktop ? locator.click() : locator.tap();
 
+function assertArchiveScore(savedScore, archiveScore, total) {
+  const saved = /^(\d+)\s*\/\s*(\d+)$/.exec(savedScore.trim());
+  const archived = /^(\d+)\s*\/\s*(\d+)$/.exec(archiveScore.trim());
+  assert.ok(saved && archived, "both screens display a complete score fraction");
+  assert.equal(Number(saved[2]), total, "the saved score covers the complete game");
+  assert.deepEqual(archived.slice(1), saved.slice(1), "the archive shows the exact saved score");
+}
+
 async function checkWidth(page, screen) {
   const dimensions = await page.evaluate(() => ({
     width: window.innerWidth,
@@ -78,7 +86,7 @@ try {
       assert.ok((await prompt.textContent()) === nextQuestion, "resume shows the same next question");
     }
   }
-  const score = page.locator(".rs-score");
+  const score = page.locator(".rs-score-face");
   await score.waitFor();
   assert.match(await score.innerText(), new RegExp(`\\d+\\s*/\\s*${total}\\b`));
   await checkWidth(page, "results");
@@ -95,7 +103,7 @@ try {
   assert.ok(await cards.count() > 1, "offline archive has current and past games");
   const today = cards.filter({ has: page.locator(".arc-tag").filter({ hasText: /^Today$/i }) });
   await today.waitFor();
-  assert.match(await today.locator(".arc-action").textContent(), new RegExp(`\\d+\\s*/\\s*${total}`));
+  assertArchiveScore(finalScore, await today.locator(".arc-action").innerText(), total);
   assert.deepEqual(errors, []);
   console.log(`PASS ${viewport.width}×${viewport.height} ${desktop ? "mouse" : "touch"}: start, one-answer reload/resume, finish, persisted score, archive, menu and horizontal bounds.`);
 } finally {
