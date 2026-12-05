@@ -6,6 +6,14 @@ const desktop = process.argv.includes("--desktop");
 const viewport = desktop ? { width: 1280, height: 800 } : { width: 375, height: 667 };
 const activate = locator => desktop ? locator.click() : locator.tap();
 
+function archiveBadgeScore(badge) {
+  // The numeric fraction is direct text; the check icon and screen-reader label are children.
+  return Array.from(badge.childNodes)
+    .filter(node => node.nodeType === Node.TEXT_NODE)
+    .map(node => node.textContent)
+    .join("");
+}
+
 function assertArchiveScore(savedScore, archiveScore, total) {
   const saved = /^(\d+)\s*\/\s*(\d+)$/.exec(savedScore.trim());
   const archived = /^(\d+)\s*\/\s*(\d+)$/.exec(archiveScore.trim());
@@ -103,7 +111,8 @@ try {
   assert.ok(await cards.count() > 1, "offline archive has current and past games");
   const today = cards.filter({ has: page.locator(".arc-tag").filter({ hasText: /^Today$/i }) });
   await today.waitFor();
-  assertArchiveScore(finalScore, await today.locator(".arc-action").innerText(), total);
+  const archiveScore = await today.locator(".arc-action").evaluate(archiveBadgeScore);
+  assertArchiveScore(finalScore, archiveScore, total);
   assert.deepEqual(errors, []);
   console.log(`PASS ${viewport.width}×${viewport.height} ${desktop ? "mouse" : "touch"}: start, one-answer reload/resume, finish, persisted score, archive, menu and horizontal bounds.`);
 } finally {
